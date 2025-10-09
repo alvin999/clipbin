@@ -13,3 +13,6 @@
 
 # 忽略 VS Code 相關
 .vscode/
+
+# 忽略 macOS 系統檔案
+.DS_Store
