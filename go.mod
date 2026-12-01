@@ -1,6 +1,6 @@
 module github.com/alvin999/cliptonum
 
-go 1.25.1
+go 1.27.4
 
 require golang.design/x/clipboard v0.7.1
 
