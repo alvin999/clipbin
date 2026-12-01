@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
-	"github.com/alvin999/cliptonum/internal/storage"
-	"github.com/alvin999/cliptonum/internal/transform"
+	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/storage"
+	"github.com/alvin999/clipbin/internal/transform"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -52,7 +52,7 @@ func TestModelLoadsClipboardAndAppliesTransform(t *testing.T) {
 	if got != "123456" {
 		t.Fatalf("expected clipboard updated to 123456, got %q", got)
 	}
-	if !strings.Contains(model.View(), "cliptonum TUI") {
+	if !strings.Contains(model.View(), "clipbin（可立秉）TUI") {
 		t.Fatal("expected View to render header")
 	}
 }

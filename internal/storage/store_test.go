@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/clipboard"
 )
 
 func TestStoreLifecycleDeduplicateAndPrune(t *testing.T) {

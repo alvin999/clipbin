@@ -16,7 +16,7 @@ func DefaultImageCacheDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve user cache dir: %w", err)
 	}
-	return filepath.Join(base, "cliptonum", "images"), nil
+	return filepath.Join(base, "clipbin", "images"), nil
 }
 
 // SaveImageCache writes PNG bytes to cacheDir named by SHA-256 hash and extracts image dimensions.

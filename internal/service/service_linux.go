@@ -14,7 +14,7 @@ func unitPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve config dir: %w", err)
 	}
-	return filepath.Join(cfgDir, "systemd", "user", "cliptonum.service"), nil
+	return filepath.Join(cfgDir, "systemd", "user", "clipbin.service"), nil
 }
 
 // Install writes a systemd --user service unit and enables it.
@@ -27,7 +27,7 @@ func Install(binaryPath string) (Info, error) {
 		return Info{}, err
 	}
 	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-	if out, err := exec.Command("systemctl", "--user", "enable", "--now", "cliptonum.service").CombinedOutput(); err != nil {
+	if out, err := exec.Command("systemctl", "--user", "enable", "--now", "clipbin.service").CombinedOutput(); err != nil {
 		return Info{Installed: true, Path: p, Platform: "linux-systemd"}, fmt.Errorf("systemctl enable: %w (%s)", err, string(out))
 	}
 	return Info{Installed: true, Path: p, Platform: "linux-systemd"}, nil
@@ -39,7 +39,7 @@ func Uninstall() (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	_ = exec.Command("systemctl", "--user", "disable", "--now", "cliptonum.service").Run()
+	_ = exec.Command("systemctl", "--user", "disable", "--now", "clipbin.service").Run()
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return Info{}, err
 	}

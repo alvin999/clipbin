@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/clipboard"
 )
 
 func TestRunCleanSubcommand(t *testing.T) {

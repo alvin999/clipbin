@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
-	"github.com/alvin999/cliptonum/internal/storage"
+	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/storage"
 )
 
 func TestDaemonRecordsClipboardAndIgnoresSensitive(t *testing.T) {

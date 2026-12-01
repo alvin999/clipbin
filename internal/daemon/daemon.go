@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
-	"github.com/alvin999/cliptonum/internal/storage"
+	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/storage"
 )
 
 // Options configures the background clipboard watcher daemon.
@@ -138,7 +138,7 @@ func DefaultPIDPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve user cache dir: %w", err)
 	}
-	return filepath.Join(base, "cliptonum", "daemon.pid"), nil
+	return filepath.Join(base, "clipbin", "daemon.pid"), nil
 }
 
 // WritePID writes the current process ID to pidPath.

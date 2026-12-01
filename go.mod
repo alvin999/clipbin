@@ -1,4 +1,4 @@
-module github.com/alvin999/cliptonum
+module github.com/alvin999/clipbin
 
 go 1.27.4
 

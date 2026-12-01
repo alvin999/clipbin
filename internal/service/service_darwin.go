@@ -14,7 +14,7 @@ func plistPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	return filepath.Join(home, "Library", "LaunchAgents", "com.alvin999.cliptonum.plist"), nil
+	return filepath.Join(home, "Library", "LaunchAgents", "com.alvin999.clipbin.plist"), nil
 }
 
 // Install creates the LaunchAgent plist and loads it via launchctl.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/BurntSushi/toml"
-	"github.com/alvin999/cliptonum/internal/transform"
+	"github.com/alvin999/clipbin/internal/transform"
 )
 
 // CustomTransformer defines a user-configured regex replacement rule.
@@ -45,7 +45,7 @@ func DefaultPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
 	}
-	return filepath.Join(base, "cliptonum", "config.toml"), nil
+	return filepath.Join(base, "clipbin", "config.toml"), nil
 }
 
 // Load reads a TOML config file from path, returning Default() if the file does not exist.

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
-	"github.com/alvin999/cliptonum/internal/storage"
-	"github.com/alvin999/cliptonum/internal/transform"
+	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/storage"
+	"github.com/alvin999/clipbin/internal/transform"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -55,7 +55,7 @@ type Options struct {
 	DefaultTransformer string
 }
 
-// Model represents the main interactive Bubble Tea state for cliptonum.
+// Model represents the main interactive Bubble Tea state for clipbin.
 type Model struct {
 	ctx          context.Context
 	provider     clipboard.Provider
@@ -614,7 +614,7 @@ func (m Model) renderHeader() string {
 	if m.mode == modeHistory {
 		modeLabel = fmt.Sprintf("歷史紀錄 (%d)", len(m.history))
 	}
-	title := headerStyle.Render("cliptonum TUI")
+	title := headerStyle.Render("clipbin（可立秉）TUI")
 	modeBadge := badgeStyle.Render("模式: " + modeLabel)
 	backendBadge := badgeStyle.Render("後端: " + backend)
 

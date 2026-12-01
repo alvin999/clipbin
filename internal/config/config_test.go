@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alvin999/cliptonum/internal/transform"
+	"github.com/alvin999/clipbin/internal/transform"
 )
 
 func TestLoadMissingReturnsDefaults(t *testing.T) {

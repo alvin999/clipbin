@@ -13,10 +13,10 @@ func startupScriptPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve AppData: %w", err)
 	}
-	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "cliptonum-daemon.vbs"), nil
+	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "clipbin-daemon.vbs"), nil
 }
 
-// Install registers cliptonum daemon in the current user's Windows Startup folder.
+// Install registers clipbin daemon in the current user's Windows Startup folder.
 func Install(binaryPath string) (Info, error) {
 	p, err := startupScriptPath()
 	if err != nil {

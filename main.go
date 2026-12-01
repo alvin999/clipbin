@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/alvin999/cliptonum/internal/app"
-	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/app"
+	"github.com/alvin999/clipbin/internal/clipboard"
 )
 
 func main() {

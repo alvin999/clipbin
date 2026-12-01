@@ -1,24 +1,24 @@
 # 背景常駐程式（Daemon）開機自啟指南
 
-`cliptonum daemon` 可在背景持續監聽系統剪貼簿並自動紀錄文字與圖片歷史。以下為各作業系統的開機自動啟動設定方式。
+`clipbin daemon` 可在背景持續監聽系統剪貼簿並自動紀錄文字與圖片歷史。以下為各作業系統的開機自動啟動設定方式。
 
 ---
 
 ## 🪟 Windows（工作排程器 / 啟動資料夾）
 
 1. 按下 `Win + R`，輸入 `shell:startup` 開啟啟動資料夾。
-2. 建立一個捷徑或 `.vbs` 靜默啟動腳本（`cliptonum-daemon.vbs`）：
+2. 建立一個捷徑或 `.vbs` 靜默啟動腳本（`clipbin-daemon.vbs`）：
 
 ```vbscript
 Set WshShell = CreateObject("WScript.Shell")
-WshShell.Run """C:\path\to\cliptonum.exe"" daemon", 0, False
+WshShell.Run """C:\path\to\clipbin.exe"" daemon", 0, False
 ```
 
 ---
 
 ## 🍎 macOS（launchd）
 
-建立 `~/Library/LaunchAgents/com.alvin999.cliptonum.plist`：
+建立 `~/Library/LaunchAgents/com.alvin999.clipbin.plist`：
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,10 +26,10 @@ WshShell.Run """C:\path\to\cliptonum.exe"" daemon", 0, False
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.alvin999.cliptonum</string>
+  <string>com.alvin999.clipbin</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/cliptonum</string>
+    <string>/usr/local/bin/clipbin</string>
     <string>daemon</string>
   </array>
   <key>RunAtLoad</key>
@@ -43,22 +43,22 @@ WshShell.Run """C:\path\to\cliptonum.exe"" daemon", 0, False
 載入服務：
 
 ```bash
-launchctl load -w ~/Library/LaunchAgents/com.alvin999.cliptonum.plist
+launchctl load -w ~/Library/LaunchAgents/com.alvin999.clipbin.plist
 ```
 
 ---
 
 ## 🐧 Linux（systemd --user）
 
-建立 `~/.config/systemd/user/cliptonum.service`：
+建立 `~/.config/systemd/user/clipbin.service`：
 
 ```ini
 [Unit]
-Description=cliptonum clipboard history daemon
+Description=clipbin clipboard history daemon
 After=graphical-session.target
 
 [Service]
-ExecStart=/usr/local/bin/cliptonum daemon
+ExecStart=/usr/local/bin/clipbin daemon
 Restart=on-failure
 RestartSec=3
 
@@ -70,5 +70,5 @@ WantedBy=default.target
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now cliptonum.service
+systemctl --user enable --now clipbin.service
 ```

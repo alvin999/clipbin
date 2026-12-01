@@ -124,11 +124,11 @@ func runPlatform(ctx context.Context, opts Options) error {
 	defer runtime.UnlockOSThread()
 
 	if opts.Tooltip == "" {
-		opts.Tooltip = "cliptonum - 剪貼簿管理與轉換"
+		opts.Tooltip = "clipbin（可立秉）- 剪貼簿管理與轉換"
 	}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	className, err := windows.UTF16PtrFromString("CliptonumTrayWindow")
+	className, err := windows.UTF16PtrFromString("ClipbinTrayWindow")
 	if err != nil {
 		return err
 	}
@@ -277,7 +277,7 @@ func showContextMenu(hwnd uintptr) {
 		_, _, _ = procDestroyMenu.Call(hMenu)
 	}()
 
-	appendMenuItem(hMenu, mfString, menuOpenTUI, "開啟 cliptonum TUI")
+	appendMenuItem(hMenu, mfString, menuOpenTUI, "開啟 clipbin（可立秉）TUI")
 	appendMenuItem(hMenu, mfString, menuClean, "立即淨化剪貼簿數字")
 	appendMenuItem(hMenu, mfSeparator, 0, "")
 	appendMenuItem(hMenu, mfString, menuExit, "結束常駐 (Exit)")

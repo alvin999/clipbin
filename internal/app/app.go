@@ -11,14 +11,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
-	"github.com/alvin999/cliptonum/internal/config"
-	"github.com/alvin999/cliptonum/internal/daemon"
-	"github.com/alvin999/cliptonum/internal/service"
-	"github.com/alvin999/cliptonum/internal/storage"
-	"github.com/alvin999/cliptonum/internal/transform"
-	"github.com/alvin999/cliptonum/internal/tray"
-	"github.com/alvin999/cliptonum/internal/tui"
+	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/config"
+	"github.com/alvin999/clipbin/internal/daemon"
+	"github.com/alvin999/clipbin/internal/service"
+	"github.com/alvin999/clipbin/internal/storage"
+	"github.com/alvin999/clipbin/internal/transform"
+	"github.com/alvin999/clipbin/internal/tray"
+	"github.com/alvin999/clipbin/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -49,7 +49,7 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 		printHelp(out)
 		return nil
 	default:
-		return fmt.Errorf("未知的指令 %q（執行 cliptonum help 查看用法）", args[0])
+		return fmt.Errorf("未知的指令 %q（執行 clipbin help 查看用法）", args[0])
 	}
 }
 
@@ -101,7 +101,7 @@ func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config)
 
 func runService(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("請指定子指令：cliptonum service install | uninstall | status")
+		return fmt.Errorf("請指定子指令：clipbin service install | uninstall | status")
 	}
 
 	switch args[0] {
@@ -147,9 +147,9 @@ func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, 
 
 	if len(args) > 0 && args[0] == "status" {
 		if pid, err := daemon.ReadPID(pidPath); err == nil {
-			_, _ = fmt.Fprintf(out, "cliptonum daemon PID: %d (PID 檔: %s)\n", pid, pidPath)
+			_, _ = fmt.Fprintf(out, "clipbin daemon PID: %d (PID 檔: %s)\n", pid, pidPath)
 		} else {
-			_, _ = fmt.Fprintln(out, "cliptonum daemon 目前未在執行中。")
+			_, _ = fmt.Fprintln(out, "clipbin daemon 目前未在執行中。")
 		}
 		return nil
 	}
@@ -177,7 +177,7 @@ func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, 
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	_, _ = fmt.Fprintf(out, "cliptonum daemon 已啟動（後端: %s，資料庫: %s）\n", provider.Name(), dbPath)
+	_, _ = fmt.Fprintf(out, "clipbin daemon 已啟動（後端: %s，資料庫: %s）\n", provider.Name(), dbPath)
 	d := daemon.New(provider, st, daemon.Options{
 		MaxItems:       cfg.MaxHistoryItems,
 		TTL:            ttl,
@@ -217,7 +217,7 @@ func runTray(ctx context.Context, provider clipboard.Provider, cfg config.Config
 	hasWT := wtErr == nil
 
 	return tray.Run(trayCtx, tray.Options{
-		Tooltip: "cliptonum - 剪貼簿管理與轉換",
+		Tooltip: "clipbin（可立秉）- 剪貼簿管理與轉換",
 		Callbacks: tray.Callbacks{
 			OnOpenTUI: func() {
 				if exePath == "" {
@@ -264,14 +264,14 @@ func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Confi
 }
 
 func printHelp(out io.Writer) {
-	_, _ = fmt.Fprintln(out, `cliptonum - 跨平台 TUI 剪貼簿轉換與管理工具
+	_, _ = fmt.Fprintln(out, `clipbin（可立秉）- 跨平台 TUI 剪貼簿管理與轉換工具
 
 用法:
-  cliptonum                 直接啟動互動式 TUI 介面
-  cliptonum tray            啟動系統匣常駐圖示並於背景記錄歷史 (Windows)
-  cliptonum daemon          啟動背景剪貼簿歷史監聽常駐程式
-  cliptonum daemon status   查看常駐程式 PID 狀態
-  cliptonum service install 安裝開機自動背景常駐服務 (支援 uninstall / status)
-  cliptonum clean | -n      快速移除剪貼簿中的非數字字元並寫回
-  cliptonum help            顯示此說明訊息`)
+  clipbin                 直接啟動互動式 TUI 介面
+  clipbin tray            啟動系統匣常駐圖示並於背景記錄歷史 (Windows)
+  clipbin daemon          啟動背景剪貼簿歷史監聽常駐程式
+  clipbin daemon status   查看常駐程式 PID 狀態
+  clipbin service install 安裝開機自動背景常駐服務 (支援 uninstall / status)
+  clipbin clean | -n      快速移除剪貼簿中的非數字字元並寫回
+  clipbin help            顯示此說明訊息`)
 }

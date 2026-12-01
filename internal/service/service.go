@@ -18,7 +18,7 @@ type Info struct {
 	Platform  string
 }
 
-// RenderWindowsVBS returns the VBScript content that launches cliptonum tray silently.
+// RenderWindowsVBS returns the VBScript content that launches clipbin tray silently.
 func RenderWindowsVBS(binaryPath string) string {
 	escaped := strings.ReplaceAll(binaryPath, `"`, `""`)
 	return fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.Run \"\"\"%s\"\" tray\", 0, False\r\n", escaped)
@@ -31,7 +31,7 @@ func RenderDarwinPlist(binaryPath string) string {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.alvin999.cliptonum</string>
+  <string>com.alvin999.clipbin</string>
   <key>ProgramArguments</key>
   <array>
     <string>%s</string>
@@ -49,7 +49,7 @@ func RenderDarwinPlist(binaryPath string) string {
 // RenderLinuxSystemd returns a systemd --user unit file for Linux.
 func RenderLinuxSystemd(binaryPath string) string {
 	return fmt.Sprintf(`[Unit]
-Description=cliptonum clipboard history daemon
+Description=clipbin clipboard history daemon
 After=graphical-session.target
 
 [Service]

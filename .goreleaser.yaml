@@ -1,6 +1,6 @@
 version: 2
 
-project_name: cliptonum
+project_name: clipbin
 
 before:
   hooks:
@@ -8,9 +8,9 @@ before:
     - go test ./...
 
 builds:
-  - id: cliptonum
+  - id: clipbin
     main: .
-    binary: cliptonum
+    binary: clipbin
     env:
       - CGO_ENABLED=0
     goos:

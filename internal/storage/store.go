@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/clipboard"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -45,13 +45,13 @@ type Store struct {
 	db *bolt.DB
 }
 
-// DefaultDBPath returns the OS-appropriate path for the cliptonum history database.
+// DefaultDBPath returns the OS-appropriate path for the clipbin history database.
 func DefaultDBPath() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
 	}
-	return filepath.Join(base, "cliptonum", "history.db"), nil
+	return filepath.Join(base, "clipbin", "history.db"), nil
 }
 
 // Open opens or creates a bbolt-backed clipboard history store at dbPath.
