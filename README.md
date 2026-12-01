@@ -54,14 +54,16 @@ clipbin
 
 ```bash
 clipbin clean              # 立即移除剪貼簿中的非數字字元（同 -n / --digits）
-clipbin tray               # 啟動 Windows 工具列系統匣常駐圖示（含背景歷史記錄）
-clipbin daemon             # 啟動背景歷史監聽常駐程式
-clipbin daemon status      # 查看背景常駐程式 PID 狀態
-clipbin service install    # 一鍵安裝開機背景常駐服務 (亦支援 uninstall / status)
+clipbin daemon             # 於終端機前景啟動剪貼簿歷史監聽
+clipbin daemon status      # 查看監聽程式 PID 狀態
 clipbin help               # 顯示用法說明
 ```
 
-開機自動啟動背景服務設定請參考 [docs/autostart.md](docs/autostart.md)。
+### ⌨️ Windows 快速鍵一鍵開啟（免背景常駐）
+
+1. 對編譯好的 `clipbin.exe` 按右鍵 → **「建立捷徑」**（建議放於桌面或開始功能表）。
+2. 對該捷徑按右鍵 → **「內容」** → 在 **「快速鍵(K)」** 欄位按下您偏好的組合鍵（例如 `Ctrl + Alt + V`）→ 確定即可。
+3. 平時不佔用任何背景資源；需要時按下快速鍵即開啟 TUI，開著視窗期間會自動即時收集複製歷史，按 `Enter` 複製不會關閉視窗，按 `q` 或 `Esc` 關閉。
 
 ---
 
