@@ -16,7 +16,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := app.Run(context.Background(), provider, os.Stdout); err != nil {
+	if err := app.Run(context.Background(), os.Args[1:], provider, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
