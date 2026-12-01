@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 
 	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/cliptonum/internal/transform"
 )
-
-var nonDigitsRegex = regexp.MustCompile(`[^0-9]`)
 
 // Run executes the application with the provided clipboard provider and output writer.
 func Run(ctx context.Context, provider clipboard.Provider, out io.Writer) error {
@@ -27,7 +25,13 @@ func Run(ctx context.Context, provider clipboard.Provider, out io.Writer) error 
 		return fmt.Errorf("讀取剪貼簿失敗: %w", err)
 	}
 
-	cleaned := nonDigitsRegex.ReplaceAllString(original, "")
+	reg := transform.NewDefaultRegistry()
+	digits, _ := reg.Get("digits-only")
+	cleaned, err := digits.Transform(original)
+	if err != nil {
+		return fmt.Errorf("轉換失敗: %w", err)
+	}
+
 	if err := provider.WriteText(ctx, cleaned); err != nil {
 		return fmt.Errorf("寫入剪貼簿失敗: %w", err)
 	}
