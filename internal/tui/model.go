@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/shortcut"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -72,6 +73,14 @@ type Model struct {
 	searching   bool
 	showHelp    bool
 
+	showShortcut     bool
+	shortcutStep     int
+	shortcutOption   int
+	shortcutInput    textinput.Model
+	shortcutExisting []string
+	shortcutHint     string
+	shortcutErr      error
+
 	cursor        int
 	historyCursor int
 	width         int
@@ -130,6 +139,7 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		maxHistoryItems: opts.MaxHistoryItems,
 		cursor:          cursor,
 		searchInput:     ti,
+		shortcutInput:   newShortcutInput(),
 		width:           100,
 		height:          28,
 	}
@@ -307,7 +317,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case shortcutSavedMsg:
+		if msg.err != nil {
+			m.shortcutErr = msg.err
+			return m, nil
+		}
+		if !msg.remove && !shortcut.SupportsAutoInstall() && msg.res.Message != "" {
+			m.shortcutHint = msg.res.Message
+			m.shortcutErr = nil
+			return m, nil
+		}
+		m.showShortcut = false
+		m.shortcutErr = nil
+		m.shortcutHint = ""
+		m.statusMsg = msg.res.Message
+		m.statusIsErr = false
+		return m, nil
+
 	case tea.KeyMsg:
+		if m.showShortcut {
+			return m.handleShortcutKey(msg)
+		}
 		if m.searching {
 			return m.handleSearchKey(msg)
 		}
@@ -373,6 +403,9 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "重新讀取剪貼簿中..."
 		m.statusIsErr = false
 		return m, m.loadClipboardCmd()
+	case "s":
+		m.openShortcutModal()
+		return m, nil
 	case "up", "k":
 		m.moveCursor(-1)
 		return m, nil
@@ -588,6 +621,8 @@ func (m Model) View() string {
 	var body string
 	if m.showHelp {
 		body = m.renderHelpPanel(m.width-2, bodyHeight)
+	} else if m.showShortcut {
+		body = m.renderShortcutPanel(m.width-2, bodyHeight)
 	} else if m.width >= 84 {
 		leftW := max(30, m.width*38/100)
 		rightW := max(30, m.width-leftW-4)
@@ -815,6 +850,7 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  p           (歷史模式) 釘選 / 取消釘選",
 		"  d / D       (歷史模式) 刪除單筆 / 清空未釘選",
 		"  r           重新讀取系統剪貼簿",
+		"  s           設定全域快速鍵（免背景常駐）",
 		"  ?           開啟 / 關閉說明",
 		"  q / Esc     退出",
 	}, "\n")
@@ -822,13 +858,16 @@ func (m Model) renderHelpPanel(width, height int) string {
 }
 
 func (m Model) renderFooter() string {
+	if m.showShortcut {
+		return mutedStyle.Render("快速鍵設定: ↑/↓ 選擇 • Enter 確認 • Esc 返回/關閉")
+	}
 	if m.searching {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
 	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • / 搜尋 • q 退出")
+		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • s 快速鍵 • / 搜尋 • q 退出")
 	}
-	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • s 快速鍵 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
 
 func oneLineSummary(s string, maxWidth int) string {

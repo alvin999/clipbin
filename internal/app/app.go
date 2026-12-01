@@ -35,7 +35,12 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 	case "tui":
 		return runTUI(ctx, provider, cfg)
 	case "clean", "-n", "--digits":
-		return runClean(ctx, provider, cfg, out)
+		return runTransform(ctx, provider, cfg, "digits-only", out)
+	case "apply":
+		if len(args) < 2 || args[1] == "" {
+			return fmt.Errorf("請指定轉換器 ID，例如：clipbin apply digits-only")
+		}
+		return runTransform(ctx, provider, cfg, args[1], out)
 	case "daemon":
 		return runDaemon(ctx, args[1:], provider, cfg, out)
 	case "help", "-h", "--help":
@@ -140,7 +145,13 @@ func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, 
 	return d.Run(sigCtx)
 }
 
-func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Config, out io.Writer) error {
+func runTransform(ctx context.Context, provider clipboard.Provider, cfg config.Config, transformerID string, out io.Writer) error {
+	reg := buildRegistry(cfg)
+	tr, ok := reg.Get(transformerID)
+	if !ok {
+		return fmt.Errorf("找不到轉換器 %q", transformerID)
+	}
+
 	original, err := provider.ReadText(ctx)
 	if err != nil {
 		if errors.Is(err, clipboard.ErrEmpty) {
@@ -150,9 +161,7 @@ func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Confi
 		return fmt.Errorf("讀取剪貼簿失敗: %w", err)
 	}
 
-	reg := buildRegistry(cfg)
-	digits, _ := reg.Get("digits-only")
-	cleaned, err := digits.Transform(original)
+	cleaned, err := tr.Transform(original)
 	if err != nil {
 		return fmt.Errorf("轉換失敗: %w", err)
 	}
@@ -161,6 +170,7 @@ func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Confi
 		return fmt.Errorf("寫入剪貼簿失敗: %w", err)
 	}
 
+	_, _ = fmt.Fprintf(out, "轉換器：%s (%s)\n", tr.Name(), tr.ID())
 	_, _ = fmt.Fprintf(out, "原始字串：%s\n", original)
 	_, _ = fmt.Fprintf(out, "處理後字串：%s\n", cleaned)
 	_, _ = fmt.Fprintln(out, "已將處理後的字串寫回剪貼簿。")
@@ -172,8 +182,9 @@ func printHelp(out io.Writer) {
 
 用法:
   cliptonum               直接啟動互動式 TUI 介面
+  cliptonum apply <id>    以指定轉換器直接處理剪貼簿內容並寫回
+  cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
   cliptonum daemon        於目前終端機啟動剪貼簿歷史監聽
   cliptonum daemon status 查看監聽程式 PID 狀態
-  cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
   cliptonum help          顯示此說明訊息`)
 }

@@ -177,3 +177,47 @@ func TestModelEnterStaysOpenByDefaultAndLiveWatchUpdates(t *testing.T) {
 		t.Fatalf("expected live watch to update original and preview, got original=%q preview=%q", model.original, model.previewText)
 	}
 }
+
+func TestShortcutModalNavigation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	p := clipboard.NewMemoryProvider()
+	m := NewModel(ctx, p, transform.NewDefaultRegistry())
+
+	// Press 's' to open shortcut modal.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	model := updated.(Model)
+	if !model.showShortcut || model.shortcutStep != 0 {
+		t.Fatalf("expected shortcut modal open at step 0, got show=%v step=%d", model.showShortcut, model.shortcutStep)
+	}
+
+	// Move down to "apply selected transformer" and press Enter -> step 1.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if model.shortcutStep != 1 || model.shortcutOption != shortcutOptApply {
+		t.Fatalf("expected step 1 with option apply, got step=%d opt=%d", model.shortcutStep, model.shortcutOption)
+	}
+
+	// Clearing input and pressing Enter should report validation error without closing.
+	model.shortcutInput.SetValue("")
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if model.shortcutErr == nil || !model.showShortcut {
+		t.Fatalf("expected validation error on empty key, got err=%v show=%v", model.shortcutErr, model.showShortcut)
+	}
+
+	// Esc from step 1 returns to step 0; Esc from step 0 closes modal.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = updated.(Model)
+	if !model.showShortcut || model.shortcutStep != 0 {
+		t.Fatalf("expected Esc to return to step 0, got show=%v step=%d", model.showShortcut, model.shortcutStep)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = updated.(Model)
+	if model.showShortcut {
+		t.Fatal("expected second Esc to close shortcut modal")
+	}
+}
