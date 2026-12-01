@@ -21,8 +21,8 @@ func TestModelLoadsClipboardAndAppliesTransform(t *testing.T) {
 
 	m := NewModel(ctx, p, transform.NewDefaultRegistry())
 
-	// Execute Init command synchronously to simulate clipboard load.
-	loadMsg := m.Init()()
+	// Execute loadClipboardCmd synchronously to simulate initial clipboard load.
+	loadMsg := m.loadClipboardCmd()()
 	updated, _ := m.Update(loadMsg)
 	model := updated.(Model)
 
@@ -63,7 +63,7 @@ func TestModelSearchAndNavigation(t *testing.T) {
 	_ = p.WriteText(ctx, `{"a":1}`)
 
 	m := NewModel(ctx, p, transform.NewDefaultRegistry())
-	updated, _ := m.Update(m.Init()())
+	updated, _ := m.Update(m.loadClipboardCmd()())
 	model := updated.(Model)
 
 	// Enter search mode with '/'.
@@ -142,5 +142,38 @@ func TestModelHistoryModePinAndSendToTransform(t *testing.T) {
 	}
 	if model.previewText != "222" && model.previewText != "111" {
 		t.Fatalf("unexpected previewText after loading history: %q", model.previewText)
+	}
+}
+
+func TestModelEnterStaysOpenByDefaultAndLiveWatchUpdates(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	p := clipboard.NewMemoryProvider()
+	_ = p.WriteText(ctx, "Order 100")
+
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), nil, Options{QuitOnEnter: false})
+	updated, _ := m.Update(m.loadClipboardCmd()())
+	model := updated.(Model)
+
+	// Enter should write back WITHOUT quitting when QuitOnEnter is false.
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected write command on Enter")
+	}
+	updated, quitCmd := updated.Update(cmd())
+	if quitCmd != nil {
+		t.Fatal("expected Enter not to quit when QuitOnEnter=false")
+	}
+	model = updated.(Model)
+
+	// Simulate live watch event from another application.
+	started := model.startWatchCmd()().(watchStartedMsg)
+	_ = p.WriteText(ctx, "New-999-Text")
+
+	updated, _ = model.Update(waitWatchCmd(started.ch)())
+	model = updated.(Model)
+	if model.original != "New-999-Text" || model.previewText != "999" {
+		t.Fatalf("expected live watch to update original and preview, got original=%q preview=%q", model.original, model.previewText)
 	}
 }

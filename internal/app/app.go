@@ -13,6 +13,7 @@ import (
 	"github.com/alvin999/cliptonum/internal/clipboard"
 	"github.com/alvin999/cliptonum/internal/config"
 	"github.com/alvin999/cliptonum/internal/daemon"
+	"github.com/alvin999/cliptonum/internal/service"
 	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
 	"github.com/alvin999/cliptonum/internal/tui"
@@ -38,6 +39,8 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 		return runClean(ctx, provider, cfg, out)
 	case "daemon":
 		return runDaemon(ctx, args[1:], provider, cfg, out)
+	case "service":
+		return runService(args[1:], out)
 	case "help", "-h", "--help":
 		printHelp(out)
 		return nil
@@ -82,10 +85,54 @@ func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config)
 		defer store.Close()
 	}
 
-	model := tui.NewModelWithStore(ctx, provider, buildRegistry(cfg), store)
+	model := tui.NewModelWithOptions(ctx, provider, buildRegistry(cfg), store, tui.Options{
+		QuitOnEnter:        cfg.QuitOnEnter,
+		MaxHistoryItems:    cfg.MaxHistoryItems,
+		DefaultTransformer: cfg.DefaultTransformer,
+	})
 	prog := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := prog.Run()
 	return err
+}
+
+func runService(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("請指定子指令：cliptonum service install | uninstall | status")
+	}
+
+	switch args[0] {
+	case "install":
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("取得執行檔路徑失敗: %w", err)
+		}
+		info, err := service.Install(exe)
+		if err != nil {
+			return fmt.Errorf("安裝開機背景服務失敗: %w", err)
+		}
+		_, _ = fmt.Fprintf(out, "已安裝背景服務 (%s): %s\n", info.Platform, info.Path)
+		return nil
+	case "uninstall":
+		info, err := service.Uninstall()
+		if err != nil {
+			return fmt.Errorf("移除開機背景服務失敗: %w", err)
+		}
+		_, _ = fmt.Fprintf(out, "已移除背景服務 (%s): %s\n", info.Platform, info.Path)
+		return nil
+	case "status":
+		info, err := service.Status()
+		if err != nil {
+			return fmt.Errorf("查詢背景服務狀態失敗: %w", err)
+		}
+		if info.Installed {
+			_, _ = fmt.Fprintf(out, "開機背景服務已安裝 (%s): %s\n", info.Platform, info.Path)
+		} else {
+			_, _ = fmt.Fprintf(out, "開機背景服務尚未安裝 (%s): %s\n", info.Platform, info.Path)
+		}
+		return nil
+	default:
+		return fmt.Errorf("未知的 service 子指令 %q（可用: install, uninstall, status）", args[0])
+	}
 }
 
 func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, cfg config.Config, out io.Writer) error {
@@ -167,9 +214,10 @@ func printHelp(out io.Writer) {
 	_, _ = fmt.Fprintln(out, `cliptonum - 跨平台 TUI 剪貼簿轉換與管理工具
 
 用法:
-  cliptonum               直接啟動互動式 TUI 介面
-  cliptonum daemon        啟動背景剪貼簿歷史監聽常駐程式
-  cliptonum daemon status 查看常駐程式 PID 狀態
-  cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
-  cliptonum help          顯示此說明訊息`)
+  cliptonum                 直接啟動互動式 TUI 介面
+  cliptonum daemon          啟動背景剪貼簿歷史監聽常駐程式
+  cliptonum daemon status   查看常駐程式 PID 狀態
+  cliptonum service install 安裝開機自動背景常駐服務 (支援 uninstall / status)
+  cliptonum clean | -n      快速移除剪貼簿中的非數字字元並寫回
+  cliptonum help            顯示此說明訊息`)
 }

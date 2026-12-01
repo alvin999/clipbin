@@ -40,7 +40,8 @@ cliptonum
 | `Tab` | 切換「轉換器模式」與「歷史紀錄模式」 |
 | `↑` / `k`、`↓` / `j` | 上下移動選取 |
 | `/` | 即時模糊搜尋轉換器或歷史內容 |
-| `Enter` | 套用／複製選中項目並退出 |
+| `Enter` | 套用／複製選中項目（預設保留畫面，可於 `config.toml` 設 `quit_on_enter = true`） |
+| `Q` | 套用／複製選中項目並退出 |
 | `y` | 套用／複製選中項目並保留介面 |
 | `t` | （歷史模式）將選中歷史項目載入轉換器 |
 | `p` | （歷史模式）釘選 / 取消釘選 |
@@ -52,10 +53,11 @@ cliptonum
 ### CLI 子指令
 
 ```bash
-cliptonum clean           # 立即移除剪貼簿中的非數字字元（同 -n / --digits）
-cliptonum daemon          # 啟動背景歷史監聽常駐程式
-cliptonum daemon status   # 查看背景常駐程式 PID 狀態
-cliptonum help            # 顯示用法說明
+cliptonum clean              # 立即移除剪貼簿中的非數字字元（同 -n / --digits）
+cliptonum daemon             # 啟動背景歷史監聽常駐程式
+cliptonum daemon status      # 查看背景常駐程式 PID 狀態
+cliptonum service install    # 一鍵安裝開機背景常駐服務 (亦支援 uninstall / status)
+cliptonum help               # 顯示用法說明
 ```
 
 開機自動啟動背景服務設定請參考 [docs/autostart.md](docs/autostart.md)。
@@ -70,6 +72,7 @@ cliptonum help            # 顯示用法說明
 max_history_items = 200
 history_ttl_days = 30
 default_transformer = "digits-only"
+quit_on_enter = false
 ignore_keywords = ["PASSWORD", "SECRET_TOKEN"]
 
 [[custom_transformers]]

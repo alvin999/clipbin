@@ -39,6 +39,22 @@ type historyLoadedMsg struct {
 	err     error
 }
 
+type watchStartedMsg struct {
+	ch <-chan clipboard.Event
+}
+
+type watchEventMsg struct {
+	ev clipboard.Event
+	ch <-chan clipboard.Event
+}
+
+// Options customizes TUI behavior.
+type Options struct {
+	QuitOnEnter        bool
+	MaxHistoryItems    int
+	DefaultTransformer string
+}
+
 // Model represents the main interactive Bubble Tea state for cliptonum.
 type Model struct {
 	ctx          context.Context
@@ -47,6 +63,9 @@ type Model struct {
 	store        *storage.Store
 	transformers []transform.Transformer
 	history      []storage.Entry
+
+	quitOnEnter     bool
+	maxHistoryItems int
 
 	mode        viewMode
 	searchInput textinput.Model
@@ -73,8 +92,16 @@ func NewModel(ctx context.Context, provider clipboard.Provider, registry *transf
 
 // NewModelWithStore initializes the TUI model with an optional persistent history store.
 func NewModelWithStore(ctx context.Context, provider clipboard.Provider, registry *transform.Registry, store *storage.Store) Model {
+	return NewModelWithOptions(ctx, provider, registry, store, Options{})
+}
+
+// NewModelWithOptions initializes the TUI model with custom options.
+func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, registry *transform.Registry, store *storage.Store, opts Options) Model {
 	if registry == nil {
 		registry = transform.NewDefaultRegistry()
+	}
+	if opts.MaxHistoryItems <= 0 {
+		opts.MaxHistoryItems = 200
 	}
 
 	ti := textinput.New()
@@ -82,25 +109,66 @@ func NewModelWithStore(ctx context.Context, provider clipboard.Provider, registr
 	ti.CharLimit = 64
 	ti.Width = 28
 
+	transformers := registry.List()
+	cursor := 0
+	if opts.DefaultTransformer != "" {
+		for i, t := range transformers {
+			if t.ID() == opts.DefaultTransformer {
+				cursor = i
+				break
+			}
+		}
+	}
+
 	m := Model{
-		ctx:          ctx,
-		provider:     provider,
-		registry:     registry,
-		store:        store,
-		transformers: registry.List(),
-		searchInput:  ti,
-		width:        100,
-		height:       28,
+		ctx:             ctx,
+		provider:        provider,
+		registry:        registry,
+		store:           store,
+		transformers:    transformers,
+		quitOnEnter:     opts.QuitOnEnter,
+		maxHistoryItems: opts.MaxHistoryItems,
+		cursor:          cursor,
+		searchInput:     ti,
+		width:           100,
+		height:          28,
 	}
 	m.recomputePreview()
 	return m
 }
 
 func (m Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.loadClipboardCmd(), m.startWatchCmd()}
 	if m.store != nil {
-		return tea.Batch(m.loadClipboardCmd(), m.loadHistoryCmd())
+		cmds = append(cmds, m.loadHistoryCmd())
 	}
-	return m.loadClipboardCmd()
+	return tea.Batch(cmds...)
+}
+
+func (m Model) startWatchCmd() tea.Cmd {
+	return func() tea.Msg {
+		if m.provider == nil {
+			return nil
+		}
+		ch, err := m.provider.Watch(m.ctx)
+		if err != nil {
+			return nil
+		}
+		return watchStartedMsg{ch: ch}
+	}
+}
+
+func waitWatchCmd(ch <-chan clipboard.Event) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return watchEventMsg{ev: ev, ch: ch}
+	}
 }
 
 func (m Model) loadClipboardCmd() tea.Cmd {
@@ -110,7 +178,7 @@ func (m Model) loadClipboardCmd() tea.Cmd {
 		}
 		text, err := m.provider.ReadText(m.ctx)
 		if err == nil && m.store != nil && strings.TrimSpace(text) != "" {
-			_, _ = m.store.AddText(text, 200)
+			_, _ = m.store.AddText(text, m.maxHistoryItems)
 		}
 		return clipboardLoadedMsg{text: text, err: err}
 	}
@@ -151,7 +219,7 @@ func (m Model) writeClipboardCmd(text string, quitOnWrite bool) tea.Cmd {
 			return writeResultMsg{err: err}
 		}
 		if m.store != nil && strings.TrimSpace(text) != "" {
-			_, _ = m.store.AddText(text, 200)
+			_, _ = m.store.AddText(text, m.maxHistoryItems)
 		}
 		return writeResultMsg{text: text, quitOnWrite: quitOnWrite}
 	}
@@ -198,6 +266,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.historyCursor = max(0, len(m.history)-1)
 		}
 		return m, nil
+
+	case watchStartedMsg:
+		return m, waitWatchCmd(msg.ch)
+
+	case watchEventMsg:
+		nextCmd := waitWatchCmd(msg.ch)
+		if msg.ev.Err == nil && msg.ev.Format == clipboard.FormatText && len(msg.ev.Data) > 0 {
+			text := string(msg.ev.Data)
+			if !m.hasText || text != m.original {
+				m.original = text
+				m.hasText = true
+				m.statusMsg = fmt.Sprintf("已自動更新剪貼簿 (%d 字元)", utf8.RuneCountInString(text))
+				m.statusIsErr = false
+				m.recomputePreview()
+				if m.store != nil && strings.TrimSpace(text) != "" {
+					_, _ = m.store.AddText(text, m.maxHistoryItems)
+					return m, tea.Batch(nextCmd, m.loadHistoryCmd())
+				}
+			}
+		}
+		return m, nextCmd
 
 	case writeResultMsg:
 		if msg.err != nil {
@@ -297,9 +386,11 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setCursorEnd()
 		return m, nil
 	case "enter":
-		return m.applySelected(true)
+		return m.applySelected(m.quitOnEnter)
 	case "y":
 		return m.applySelected(false)
+	case "Q":
+		return m.applySelected(true)
 	case "p":
 		if m.mode == modeHistory {
 			return m.togglePinSelected()
@@ -717,8 +808,9 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  ↑ / k       向上移動",
 		"  ↓ / j       向下移動",
 		"  /           搜尋轉換器或歷史內容 (Enter 確認, Esc 清除)",
-		"  Enter       套用／複製選中項目並退出",
-		"  y           套用／複製選中項目並停留",
+		"  Enter       套用／複製選中項目",
+		"  y           套用／複製選中項目並保留畫面",
+		"  Q           套用／複製選中項目並退出",
 		"  t           (歷史模式) 將選中項目載入轉換器",
 		"  p           (歷史模式) 釘選 / 取消釘選",
 		"  d / D       (歷史模式) 刪除單筆 / 清空未釘選",
@@ -734,9 +826,9 @@ func (m Model) renderFooter() string {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
 	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • / 搜尋 • q 退出")
+		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • / 搜尋 • q 退出")
 	}
-	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用並退出 • y 套用並停留 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
 
 func oneLineSummary(s string, maxWidth int) string {

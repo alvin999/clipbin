@@ -13,7 +13,7 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.MaxHistoryItems != 200 || cfg.DefaultTransformer != "digits-only" {
+	if cfg.MaxHistoryItems != 200 || cfg.DefaultTransformer != "digits-only" || cfg.QuitOnEnter {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 }
