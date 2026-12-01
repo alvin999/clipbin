@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -122,6 +123,22 @@ func (m Model) loadHistoryCmd() tea.Cmd {
 		}
 		entries, err := m.store.List(m.searchInput.Value())
 		return historyLoadedMsg{entries: entries, err: err}
+	}
+}
+
+func (m Model) writeImageCmd(imagePath string, quitOnWrite bool) tea.Cmd {
+	return func() tea.Msg {
+		if m.provider == nil {
+			return writeResultMsg{err: clipboard.ErrUnavailable}
+		}
+		pngData, err := os.ReadFile(imagePath)
+		if err != nil {
+			return writeResultMsg{err: fmt.Errorf("讀取快取圖片失敗: %w", err)}
+		}
+		if err := m.provider.WriteImage(m.ctx, pngData); err != nil {
+			return writeResultMsg{err: err}
+		}
+		return writeResultMsg{text: "[圖片已寫回剪貼簿]", quitOnWrite: quitOnWrite}
 	}
 }
 
@@ -348,10 +365,8 @@ func (m Model) applySelected(quitOnWrite bool) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		entry := m.history[m.historyCursor]
-		if entry.Format != clipboard.FormatText {
-			m.statusMsg = "此項目為圖片格式，暫不支援從此處寫回"
-			m.statusIsErr = true
-			return m, nil
+		if entry.Format == clipboard.FormatImage {
+			return m, m.writeImageCmd(entry.ImagePath, quitOnWrite)
 		}
 		return m, m.writeClipboardCmd(entry.Content, quitOnWrite)
 	}

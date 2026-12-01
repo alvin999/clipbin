@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/cliptonum/internal/config"
 	"github.com/alvin999/cliptonum/internal/daemon"
 	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
@@ -23,23 +25,43 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 		return clipboard.ErrUnavailable
 	}
 
+	cfg := loadConfigOrDefault()
+
 	if len(args) == 0 {
-		return runTUI(ctx, provider)
+		return runTUI(ctx, provider, cfg)
 	}
 
 	switch args[0] {
 	case "tui":
-		return runTUI(ctx, provider)
+		return runTUI(ctx, provider, cfg)
 	case "clean", "-n", "--digits":
-		return runClean(ctx, provider, out)
+		return runClean(ctx, provider, cfg, out)
 	case "daemon":
-		return runDaemon(ctx, args[1:], provider, out)
+		return runDaemon(ctx, args[1:], provider, cfg, out)
 	case "help", "-h", "--help":
 		printHelp(out)
 		return nil
 	default:
 		return fmt.Errorf("未知的指令 %q（執行 cliptonum help 查看用法）", args[0])
 	}
+}
+
+func loadConfigOrDefault() config.Config {
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		return config.Default()
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return config.Default()
+	}
+	return cfg
+}
+
+func buildRegistry(cfg config.Config) *transform.Registry {
+	reg := transform.NewDefaultRegistry()
+	_ = cfg.ApplyToRegistry(reg)
+	return reg
 }
 
 func openDefaultStore() *storage.Store {
@@ -54,19 +76,19 @@ func openDefaultStore() *storage.Store {
 	return st
 }
 
-func runTUI(ctx context.Context, provider clipboard.Provider) error {
+func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config) error {
 	store := openDefaultStore()
 	if store != nil {
 		defer store.Close()
 	}
 
-	model := tui.NewModelWithStore(ctx, provider, transform.NewDefaultRegistry(), store)
+	model := tui.NewModelWithStore(ctx, provider, buildRegistry(cfg), store)
 	prog := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := prog.Run()
 	return err
 }
 
-func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, out io.Writer) error {
+func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, cfg config.Config, out io.Writer) error {
 	pidPath, err := daemon.DefaultPIDPath()
 	if err != nil {
 		return err
@@ -95,15 +117,26 @@ func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, 
 		defer daemon.RemovePID(pidPath)
 	}
 
+	cacheDir, _ := storage.DefaultImageCacheDir()
+	var ttl time.Duration
+	if cfg.HistoryTTLDays > 0 {
+		ttl = time.Duration(cfg.HistoryTTLDays) * 24 * time.Hour
+	}
+
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	_, _ = fmt.Fprintf(out, "cliptonum daemon 已啟動（後端: %s，資料庫: %s）\n", provider.Name(), dbPath)
-	d := daemon.New(provider, st, daemon.Options{})
+	d := daemon.New(provider, st, daemon.Options{
+		MaxItems:       cfg.MaxHistoryItems,
+		TTL:            ttl,
+		IgnoreKeywords: cfg.IgnoreKeywords,
+		ImageCacheDir:  cacheDir,
+	})
 	return d.Run(sigCtx)
 }
 
-func runClean(ctx context.Context, provider clipboard.Provider, out io.Writer) error {
+func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Config, out io.Writer) error {
 	original, err := provider.ReadText(ctx)
 	if err != nil {
 		if errors.Is(err, clipboard.ErrEmpty) {
@@ -113,7 +146,7 @@ func runClean(ctx context.Context, provider clipboard.Provider, out io.Writer) e
 		return fmt.Errorf("讀取剪貼簿失敗: %w", err)
 	}
 
-	reg := transform.NewDefaultRegistry()
+	reg := buildRegistry(cfg)
 	digits, _ := reg.Get("digits-only")
 	cleaned, err := digits.Transform(original)
 	if err != nil {
@@ -134,9 +167,9 @@ func printHelp(out io.Writer) {
 	_, _ = fmt.Fprintln(out, `cliptonum - 跨平台 TUI 剪貼簿轉換與管理工具
 
 用法:
-  cliptonum              直接啟動互動式 TUI 介面
-  cliptonum daemon       啟動背景剪貼簿歷史監聽常駐程式
+  cliptonum               直接啟動互動式 TUI 介面
+  cliptonum daemon        啟動背景剪貼簿歷史監聽常駐程式
   cliptonum daemon status 查看常駐程式 PID 狀態
-  cliptonum clean | -n   快速移除剪貼簿中的非數字字元並寫回
-  cliptonum help         顯示此說明訊息`)
+  cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
+  cliptonum help          顯示此說明訊息`)
 }

@@ -1,0 +1,60 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/alvin999/cliptonum/internal/transform"
+)
+
+func TestLoadMissingReturnsDefaults(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "nonexistent.toml"))
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.MaxHistoryItems != 200 || cfg.DefaultTransformer != "digits-only" {
+		t.Fatalf("unexpected default config: %+v", cfg)
+	}
+}
+
+func TestLoadAndApplyCustomTransformers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+max_history_items = 500
+history_ttl_days = 14
+default_transformer = "strip-hyphens"
+ignore_keywords = ["PASSWORD", "API_KEY"]
+
+[[custom_transformers]]
+id = "strip-hyphens"
+name = "移除連字號"
+description = "移除所有 -"
+pattern = "-"
+replacement = ""
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.MaxHistoryItems != 500 || cfg.HistoryTTLDays != 14 || len(cfg.IgnoreKeywords) != 2 {
+		t.Fatalf("unexpected loaded config: %+v", cfg)
+	}
+
+	reg := transform.NewDefaultRegistry()
+	if err := cfg.ApplyToRegistry(reg); err != nil {
+		t.Fatalf("ApplyToRegistry failed: %v", err)
+	}
+	tr, ok := reg.Get("strip-hyphens")
+	if !ok {
+		t.Fatal("expected custom transformer strip-hyphens to be registered")
+	}
+	got, err := tr.Transform("123-456-789")
+	if err != nil || got != "123456789" {
+		t.Fatalf("unexpected custom transform output: %q (err=%v)", got, err)
+	}
+}

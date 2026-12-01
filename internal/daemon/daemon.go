@@ -21,6 +21,7 @@ type Options struct {
 	TTL            time.Duration
 	Debounce       time.Duration
 	IgnoreKeywords []string
+	ImageCacheDir  string
 }
 
 // Daemon watches the system clipboard and persists changes into a storage.Store.
@@ -85,11 +86,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			if ev.Err != nil || len(ev.Data) == 0 {
 				continue
 			}
-			if ev.Format != clipboard.FormatText {
-				continue
-			}
 
-			text := string(ev.Data)
 			sum := sha256.Sum256(ev.Data)
 			hash := hex.EncodeToString(sum[:])
 
@@ -100,9 +97,25 @@ func (d *Daemon) Run(ctx context.Context) error {
 			lastHash = hash
 			lastAt = now
 
-			d.recordText(text)
+			switch ev.Format {
+			case clipboard.FormatText:
+				d.recordText(string(ev.Data))
+			case clipboard.FormatImage:
+				d.recordImage(ev.Data)
+			}
 		}
 	}
+}
+
+func (d *Daemon) recordImage(pngData []byte) {
+	if d.opts.ImageCacheDir == "" {
+		return
+	}
+	hash, filePath, w, h, err := storage.SaveImageCache(d.opts.ImageCacheDir, pngData)
+	if err != nil {
+		return
+	}
+	_, _ = d.store.AddImage(hash, filePath, w, h, len(pngData), d.opts.MaxItems)
 }
 
 func (d *Daemon) recordText(text string) {
