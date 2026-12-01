@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -27,7 +29,6 @@ func TestModelLoadsClipboardAndAppliesTransform(t *testing.T) {
 	if !model.hasText || model.original != "Order: TW-123,456" {
 		t.Fatalf("expected clipboard text to load, got %q (hasText=%v)", model.original, model.hasText)
 	}
-	// Default first transformer is digits-only.
 	if model.previewText != "123456" {
 		t.Fatalf("expected previewText 123456, got %q", model.previewText)
 	}
@@ -80,7 +81,6 @@ func TestModelSearchAndNavigation(t *testing.T) {
 		t.Fatalf("expected 2 filtered json transformers, got %d", len(model.transformers))
 	}
 
-	// Confirm search with Enter, then navigate down.
 	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = updated.(Model)
 	if model.searching {
@@ -91,5 +91,56 @@ func TestModelSearchAndNavigation(t *testing.T) {
 	model = updated.(Model)
 	if model.cursor != 1 {
 		t.Fatalf("expected cursor=1 after 'j', got %d", model.cursor)
+	}
+}
+
+func TestModelHistoryModePinAndSendToTransform(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	_, _ = st.AddText("alpha-111", 50)
+	_, _ = st.AddText("beta-222", 50)
+
+	m := NewModelWithStore(ctx, p, transform.NewDefaultRegistry(), st)
+
+	// Switch to history mode via Tab.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model := updated.(Model)
+	if model.mode != modeHistory {
+		t.Fatal("expected modeHistory after Tab")
+	}
+	if cmd == nil {
+		t.Fatal("expected loadHistoryCmd on Tab")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if len(model.history) != 2 {
+		t.Fatalf("expected 2 history items, got %d", len(model.history))
+	}
+
+	// Pin first item.
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	model = updated.(Model)
+	if cmd != nil {
+		updated, _ = model.Update(cmd())
+		model = updated.(Model)
+	}
+	if !model.history[0].Pinned {
+		t.Fatal("expected first history item to be pinned")
+	}
+
+	// Send selected history item to transformer mode via 't'.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	model = updated.(Model)
+	if model.mode != modeTransform {
+		t.Fatal("expected modeTransform after 't'")
+	}
+	if model.previewText != "222" && model.previewText != "111" {
+		t.Fatalf("unexpected previewText after loading history: %q", model.previewText)
 	}
 }

@@ -5,8 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/cliptonum/internal/daemon"
+	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
 	"github.com/alvin999/cliptonum/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -27,6 +32,8 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 		return runTUI(ctx, provider)
 	case "clean", "-n", "--digits":
 		return runClean(ctx, provider, out)
+	case "daemon":
+		return runDaemon(ctx, args[1:], provider, out)
 	case "help", "-h", "--help":
 		printHelp(out)
 		return nil
@@ -35,11 +42,65 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 	}
 }
 
+func openDefaultStore() *storage.Store {
+	dbPath, err := storage.DefaultDBPath()
+	if err != nil {
+		return nil
+	}
+	st, err := storage.Open(dbPath)
+	if err != nil {
+		return nil
+	}
+	return st
+}
+
 func runTUI(ctx context.Context, provider clipboard.Provider) error {
-	model := tui.NewModel(ctx, provider, transform.NewDefaultRegistry())
+	store := openDefaultStore()
+	if store != nil {
+		defer store.Close()
+	}
+
+	model := tui.NewModelWithStore(ctx, provider, transform.NewDefaultRegistry(), store)
 	prog := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := prog.Run()
 	return err
+}
+
+func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, out io.Writer) error {
+	pidPath, err := daemon.DefaultPIDPath()
+	if err != nil {
+		return err
+	}
+
+	if len(args) > 0 && args[0] == "status" {
+		if pid, err := daemon.ReadPID(pidPath); err == nil {
+			_, _ = fmt.Fprintf(out, "cliptonum daemon PID: %d (PID 檔: %s)\n", pid, pidPath)
+		} else {
+			_, _ = fmt.Fprintln(out, "cliptonum daemon 目前未在執行中。")
+		}
+		return nil
+	}
+
+	dbPath, err := storage.DefaultDBPath()
+	if err != nil {
+		return err
+	}
+	st, err := storage.Open(dbPath)
+	if err != nil {
+		return fmt.Errorf("開啟歷史資料庫失敗: %w", err)
+	}
+	defer st.Close()
+
+	if err := daemon.WritePID(pidPath); err == nil {
+		defer daemon.RemovePID(pidPath)
+	}
+
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	_, _ = fmt.Fprintf(out, "cliptonum daemon 已啟動（後端: %s，資料庫: %s）\n", provider.Name(), dbPath)
+	d := daemon.New(provider, st, daemon.Options{})
+	return d.Run(sigCtx)
 }
 
 func runClean(ctx context.Context, provider clipboard.Provider, out io.Writer) error {
@@ -74,6 +135,8 @@ func printHelp(out io.Writer) {
 
 用法:
   cliptonum              直接啟動互動式 TUI 介面
+  cliptonum daemon       啟動背景剪貼簿歷史監聽常駐程式
+  cliptonum daemon status 查看常駐程式 PID 狀態
   cliptonum clean | -n   快速移除剪貼簿中的非數字字元並寫回
   cliptonum help         顯示此說明訊息`)
 }

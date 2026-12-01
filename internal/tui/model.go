@@ -8,10 +8,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/alvin999/cliptonum/internal/clipboard"
+	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+)
+
+type viewMode int
+
+const (
+	modeTransform viewMode = iota
+	modeHistory
 )
 
 type clipboardLoadedMsg struct {
@@ -25,22 +33,31 @@ type writeResultMsg struct {
 	err         error
 }
 
+type historyLoadedMsg struct {
+	entries []storage.Entry
+	err     error
+}
+
 // Model represents the main interactive Bubble Tea state for cliptonum.
 type Model struct {
 	ctx          context.Context
 	provider     clipboard.Provider
 	registry     *transform.Registry
+	store        *storage.Store
 	transformers []transform.Transformer
+	history      []storage.Entry
 
+	mode        viewMode
 	searchInput textinput.Model
 	searching   bool
 	showHelp    bool
 
-	cursor   int
-	width    int
-	height   int
-	original string
-	hasText  bool
+	cursor        int
+	historyCursor int
+	width         int
+	height        int
+	original      string
+	hasText       bool
 
 	previewText string
 	previewErr  error
@@ -48,14 +65,19 @@ type Model struct {
 	statusIsErr bool
 }
 
-// NewModel initializes the TUI model with the given clipboard provider and transformer registry.
+// NewModel initializes the TUI model without persistent history storage.
 func NewModel(ctx context.Context, provider clipboard.Provider, registry *transform.Registry) Model {
+	return NewModelWithStore(ctx, provider, registry, nil)
+}
+
+// NewModelWithStore initializes the TUI model with an optional persistent history store.
+func NewModelWithStore(ctx context.Context, provider clipboard.Provider, registry *transform.Registry, store *storage.Store) Model {
 	if registry == nil {
 		registry = transform.NewDefaultRegistry()
 	}
 
 	ti := textinput.New()
-	ti.Placeholder = "搜尋轉換器 (輸入關鍵字)..."
+	ti.Placeholder = "輸入關鍵字搜尋..."
 	ti.CharLimit = 64
 	ti.Width = 28
 
@@ -63,6 +85,7 @@ func NewModel(ctx context.Context, provider clipboard.Provider, registry *transf
 		ctx:          ctx,
 		provider:     provider,
 		registry:     registry,
+		store:        store,
 		transformers: registry.List(),
 		searchInput:  ti,
 		width:        100,
@@ -73,6 +96,9 @@ func NewModel(ctx context.Context, provider clipboard.Provider, registry *transf
 }
 
 func (m Model) Init() tea.Cmd {
+	if m.store != nil {
+		return tea.Batch(m.loadClipboardCmd(), m.loadHistoryCmd())
+	}
 	return m.loadClipboardCmd()
 }
 
@@ -82,7 +108,20 @@ func (m Model) loadClipboardCmd() tea.Cmd {
 			return clipboardLoadedMsg{err: clipboard.ErrUnavailable}
 		}
 		text, err := m.provider.ReadText(m.ctx)
+		if err == nil && m.store != nil && strings.TrimSpace(text) != "" {
+			_, _ = m.store.AddText(text, 200)
+		}
 		return clipboardLoadedMsg{text: text, err: err}
+	}
+}
+
+func (m Model) loadHistoryCmd() tea.Cmd {
+	return func() tea.Msg {
+		if m.store == nil {
+			return historyLoadedMsg{}
+		}
+		entries, err := m.store.List(m.searchInput.Value())
+		return historyLoadedMsg{entries: entries, err: err}
 	}
 }
 
@@ -91,8 +130,13 @@ func (m Model) writeClipboardCmd(text string, quitOnWrite bool) tea.Cmd {
 		if m.provider == nil {
 			return writeResultMsg{err: clipboard.ErrUnavailable}
 		}
-		err := m.provider.WriteText(m.ctx, text)
-		return writeResultMsg{text: text, quitOnWrite: quitOnWrite, err: err}
+		if err := m.provider.WriteText(m.ctx, text); err != nil {
+			return writeResultMsg{err: err}
+		}
+		if m.store != nil && strings.TrimSpace(text) != "" {
+			_, _ = m.store.AddText(text, 200)
+		}
+		return writeResultMsg{text: text, quitOnWrite: quitOnWrite}
 	}
 }
 
@@ -121,6 +165,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusIsErr = false
 		}
 		m.recomputePreview()
+		if m.store != nil {
+			return m, m.loadHistoryCmd()
+		}
+		return m, nil
+
+	case historyLoadedMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("載入歷史失敗: %v", msg.err)
+			m.statusIsErr = true
+			return m, nil
+		}
+		m.history = msg.entries
+		if m.historyCursor >= len(m.history) {
+			m.historyCursor = max(0, len(m.history)-1)
+		}
 		return m, nil
 
 	case writeResultMsg:
@@ -136,6 +195,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recomputePreview()
 		if msg.quitOnWrite {
 			return m, tea.Quit
+		}
+		if m.store != nil {
+			return m, m.loadHistoryCmd()
 		}
 		return m, nil
 
@@ -155,8 +217,7 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.searching = false
 		m.searchInput.Blur()
 		m.searchInput.SetValue("")
-		m.applyFilter()
-		return m, nil
+		return m, m.applyFilter()
 	case "enter":
 		m.searching = false
 		m.searchInput.Blur()
@@ -165,8 +226,8 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.searchInput, cmd = m.searchInput.Update(msg)
-	m.applyFilter()
-	return m, cmd
+	filterCmd := m.applyFilter()
+	return m, tea.Batch(cmd, filterCmd)
 }
 
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -180,12 +241,23 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.searchInput.Value() != "" {
 			m.searchInput.SetValue("")
-			m.applyFilter()
-			return m, nil
+			return m, m.applyFilter()
 		}
 		return m, tea.Quit
 	case "?":
 		m.showHelp = !m.showHelp
+		return m, nil
+	case "tab":
+		if m.store == nil {
+			m.statusMsg = "目前未啟用歷史儲存"
+			m.statusIsErr = false
+			return m, nil
+		}
+		if m.mode == modeTransform {
+			m.mode = modeHistory
+			return m, m.loadHistoryCmd()
+		}
+		m.mode = modeTransform
 		return m, nil
 	case "/":
 		m.searching = true
@@ -196,36 +268,94 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusIsErr = false
 		return m, m.loadClipboardCmd()
 	case "up", "k":
-		if m.cursor > 0 {
-			m.cursor--
-			m.recomputePreview()
-		}
+		m.moveCursor(-1)
 		return m, nil
 	case "down", "j":
-		if m.cursor < len(m.transformers)-1 {
-			m.cursor++
-			m.recomputePreview()
-		}
+		m.moveCursor(1)
 		return m, nil
 	case "home", "g":
-		m.cursor = 0
-		m.recomputePreview()
+		m.setCursorStart()
 		return m, nil
 	case "end", "G":
-		if len(m.transformers) > 0 {
-			m.cursor = len(m.transformers) - 1
-			m.recomputePreview()
-		}
+		m.setCursorEnd()
 		return m, nil
 	case "enter":
 		return m.applySelected(true)
 	case "y":
 		return m.applySelected(false)
+	case "p":
+		if m.mode == modeHistory {
+			return m.togglePinSelected()
+		}
+	case "d":
+		if m.mode == modeHistory {
+			return m.deleteSelectedHistory()
+		}
+	case "D":
+		if m.mode == modeHistory {
+			return m.clearUnpinnedHistory()
+		}
+	case "t":
+		if m.mode == modeHistory {
+			return m.sendHistoryToTransform()
+		}
 	}
 	return m, nil
 }
 
+func (m *Model) moveCursor(delta int) {
+	if m.mode == modeHistory {
+		next := m.historyCursor + delta
+		if next >= 0 && next < len(m.history) {
+			m.historyCursor = next
+		}
+		return
+	}
+	next := m.cursor + delta
+	if next >= 0 && next < len(m.transformers) {
+		m.cursor = next
+		m.recomputePreview()
+	}
+}
+
+func (m *Model) setCursorStart() {
+	if m.mode == modeHistory {
+		m.historyCursor = 0
+		return
+	}
+	m.cursor = 0
+	m.recomputePreview()
+}
+
+func (m *Model) setCursorEnd() {
+	if m.mode == modeHistory {
+		if len(m.history) > 0 {
+			m.historyCursor = len(m.history) - 1
+		}
+		return
+	}
+	if len(m.transformers) > 0 {
+		m.cursor = len(m.transformers) - 1
+		m.recomputePreview()
+	}
+}
+
 func (m Model) applySelected(quitOnWrite bool) (tea.Model, tea.Cmd) {
+	if m.mode == modeHistory {
+		if len(m.history) == 0 || m.historyCursor >= len(m.history) {
+			m.statusMsg = "沒有可選取的歷史項目"
+			m.statusIsErr = true
+			return m, nil
+		}
+		entry := m.history[m.historyCursor]
+		if entry.Format != clipboard.FormatText {
+			m.statusMsg = "此項目為圖片格式，暫不支援從此處寫回"
+			m.statusIsErr = true
+			return m, nil
+		}
+		return m, m.writeClipboardCmd(entry.Content, quitOnWrite)
+	}
+
 	if !m.hasText {
 		m.statusMsg = "剪貼簿沒有可轉換的文字"
 		m.statusIsErr = true
@@ -239,12 +369,85 @@ func (m Model) applySelected(quitOnWrite bool) (tea.Model, tea.Cmd) {
 	return m, m.writeClipboardCmd(m.previewText, quitOnWrite)
 }
 
-func (m *Model) applyFilter() {
+func (m Model) togglePinSelected() (tea.Model, tea.Cmd) {
+	if m.store == nil || len(m.history) == 0 || m.historyCursor >= len(m.history) {
+		return m, nil
+	}
+	entry := m.history[m.historyCursor]
+	updated, err := m.store.TogglePin(entry.ID)
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("釘選失敗: %v", err)
+		m.statusIsErr = true
+		return m, nil
+	}
+	if updated.Pinned {
+		m.statusMsg = "已釘選項目"
+	} else {
+		m.statusMsg = "已取消釘選"
+	}
+	m.statusIsErr = false
+	return m, m.loadHistoryCmd()
+}
+
+func (m Model) deleteSelectedHistory() (tea.Model, tea.Cmd) {
+	if m.store == nil || len(m.history) == 0 || m.historyCursor >= len(m.history) {
+		return m, nil
+	}
+	entry := m.history[m.historyCursor]
+	if err := m.store.Delete(entry.ID); err != nil {
+		m.statusMsg = fmt.Sprintf("刪除失敗: %v", err)
+		m.statusIsErr = true
+		return m, nil
+	}
+	m.statusMsg = "已刪除歷史項目"
+	m.statusIsErr = false
+	return m, m.loadHistoryCmd()
+}
+
+func (m Model) clearUnpinnedHistory() (tea.Model, tea.Cmd) {
+	if m.store == nil {
+		return m, nil
+	}
+	count, err := m.store.ClearUnpinned()
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("清空失敗: %v", err)
+		m.statusIsErr = true
+		return m, nil
+	}
+	m.statusMsg = fmt.Sprintf("已清除 %d 筆未釘選紀錄", count)
+	m.statusIsErr = false
+	return m, m.loadHistoryCmd()
+}
+
+func (m Model) sendHistoryToTransform() (tea.Model, tea.Cmd) {
+	if len(m.history) == 0 || m.historyCursor >= len(m.history) {
+		return m, nil
+	}
+	entry := m.history[m.historyCursor]
+	if entry.Format != clipboard.FormatText {
+		m.statusMsg = "僅文字項目可送入轉換器"
+		m.statusIsErr = true
+		return m, nil
+	}
+	m.original = entry.Content
+	m.hasText = true
+	m.mode = modeTransform
+	m.recomputePreview()
+	m.statusMsg = "已載入歷史項目至轉換器"
+	m.statusIsErr = false
+	return m, nil
+}
+
+func (m *Model) applyFilter() tea.Cmd {
+	if m.mode == modeHistory {
+		return m.loadHistoryCmd()
+	}
 	m.transformers = m.registry.Filter(m.searchInput.Value())
 	if m.cursor >= len(m.transformers) {
 		m.cursor = max(0, len(m.transformers)-1)
 	}
 	m.recomputePreview()
+	return nil
 }
 
 func (m *Model) recomputePreview() {
@@ -282,14 +485,14 @@ func (m Model) View() string {
 	} else if m.width >= 84 {
 		leftW := max(30, m.width*38/100)
 		rightW := max(30, m.width-leftW-4)
-		left := m.renderTransformerList(leftW, bodyHeight)
-		right := m.renderPreviewPanel(rightW, bodyHeight)
+		left := m.renderLeftPanel(leftW, bodyHeight)
+		right := m.renderRightPanel(rightW, bodyHeight)
 		body = lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
 	} else {
 		topH := max(6, bodyHeight/2)
 		botH := max(6, bodyHeight-topH-1)
-		top := m.renderTransformerList(m.width-2, topH)
-		bot := m.renderPreviewPanel(m.width-2, botH)
+		top := m.renderLeftPanel(m.width-2, topH)
+		bot := m.renderRightPanel(m.width-2, botH)
 		body = lipgloss.JoinVertical(lipgloss.Left, top, bot)
 	}
 
@@ -301,7 +504,12 @@ func (m Model) renderHeader() string {
 	if m.provider != nil {
 		backend = m.provider.Name()
 	}
+	modeLabel := "轉換器"
+	if m.mode == modeHistory {
+		modeLabel = fmt.Sprintf("歷史紀錄 (%d)", len(m.history))
+	}
 	title := headerStyle.Render("cliptonum TUI")
+	modeBadge := badgeStyle.Render("模式: " + modeLabel)
 	backendBadge := badgeStyle.Render("後端: " + backend)
 
 	status := ""
@@ -313,7 +521,21 @@ func (m Model) renderHeader() string {
 		}
 	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", backendBadge, status)
+	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", modeBadge, " ", backendBadge, status)
+}
+
+func (m Model) renderLeftPanel(width, height int) string {
+	if m.mode == modeHistory {
+		return m.renderHistoryList(width, height)
+	}
+	return m.renderTransformerList(width, height)
+}
+
+func (m Model) renderRightPanel(width, height int) string {
+	if m.mode == modeHistory {
+		return m.renderHistoryPreview(width, height)
+	}
+	return m.renderPreviewPanel(width, height)
 }
 
 func (m Model) renderTransformerList(width, height int) string {
@@ -341,15 +563,64 @@ func (m Model) renderTransformerList(width, height int) string {
 	} else {
 		for i := start; i < end; i++ {
 			t := m.transformers[i]
-			prefix := "  "
-			line := fmt.Sprintf("%s%s", prefix, t.Name())
+			line := fmt.Sprintf("  %s", t.Name())
 			if i == m.cursor {
-				prefix = "> "
-				line = selectedItemStyle.Width(max(10, width-4)).Render(prefix + t.Name())
+				line = selectedItemStyle.Width(max(10, width-4)).Render("> " + t.Name())
 			} else {
 				line = normalItemStyle.Render(line)
 			}
 			b.WriteString(line)
+			if i < end-1 {
+				b.WriteByte('\n')
+			}
+		}
+	}
+
+	style := focusedPanelStyle
+	if m.searching {
+		style = focusedPanelStyle.BorderForeground(colorAccent)
+	}
+	return style.Width(width).Height(height).Render(b.String())
+}
+
+func (m Model) renderHistoryList(width, height int) string {
+	var b strings.Builder
+	b.WriteString(sectionTitleStyle.Render("剪貼簿歷史紀錄"))
+	b.WriteByte('\n')
+
+	if m.searching {
+		b.WriteString(m.searchInput.View())
+		b.WriteByte('\n')
+	} else if q := m.searchInput.Value(); q != "" {
+		b.WriteString(mutedStyle.Render("篩選: " + q + " (按 Esc 清除)"))
+		b.WriteByte('\n')
+	}
+
+	maxItems := max(3, height-4)
+	start := 0
+	if m.historyCursor >= maxItems {
+		start = m.historyCursor - maxItems + 1
+	}
+	end := min(len(m.history), start+maxItems)
+
+	if len(m.history) == 0 {
+		b.WriteString(mutedStyle.Render("  尚無歷史紀錄"))
+	} else {
+		for i := start; i < end; i++ {
+			e := m.history[i]
+			pin := "  "
+			if e.Pinned {
+				pin = "★ "
+			}
+			label := oneLineSummary(e.Content, max(12, width-8))
+			if e.Format == clipboard.FormatImage {
+				label = fmt.Sprintf("[圖片 %dx%d]", e.ImageWidth, e.ImageHeight)
+			}
+			if i == m.historyCursor {
+				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(pin + label))
+			} else {
+				b.WriteString(normalItemStyle.Render(pin + label))
+			}
 			if i < end-1 {
 				b.WriteByte('\n')
 			}
@@ -397,15 +668,45 @@ func (m Model) renderPreviewPanel(width, height int) string {
 	return panelStyle.Width(width).Height(height).Render(b.String())
 }
 
+func (m Model) renderHistoryPreview(width, height int) string {
+	var b strings.Builder
+	b.WriteString(sectionTitleStyle.Render("歷史項目詳情"))
+	b.WriteByte('\n')
+
+	if len(m.history) == 0 || m.historyCursor >= len(m.history) {
+		b.WriteString(mutedStyle.Render("(未選取任何項目)"))
+		return panelStyle.Width(width).Height(height).Render(b.String())
+	}
+
+	e := m.history[m.historyCursor]
+	meta := fmt.Sprintf("格式: %s | 使用次數: %d | 釘選: %v | 更新: %s",
+		e.Format, e.UseCount, e.Pinned, e.LastUsedAt.Local().Format("2006-01-02 15:04:05"))
+	b.WriteString(mutedStyle.Render(meta))
+	b.WriteString("\n\n")
+
+	if e.Format == clipboard.FormatImage {
+		b.WriteString(fmt.Sprintf("圖片尺寸: %dx%d\n檔案大小: %d bytes\n快取路徑: %s",
+			e.ImageWidth, e.ImageHeight, e.ByteSize, e.ImagePath))
+	} else {
+		b.WriteString(truncatePreview(e.Content, max(20, width-4), max(4, height-6)))
+	}
+
+	return panelStyle.Width(width).Height(height).Render(b.String())
+}
+
 func (m Model) renderHelpPanel(width, height int) string {
 	help := strings.Join([]string{
 		sectionTitleStyle.Render("快捷鍵說明"),
 		"",
-		"  ↑ / k       向上選擇轉換器",
-		"  ↓ / j       向下選擇轉換器",
-		"  /           搜尋轉換器 (Enter 確認, Esc 清除)",
-		"  Enter       套用轉換並寫回剪貼簿後退出",
-		"  y           套用轉換並寫回剪貼簿 (保留畫面)",
+		"  Tab         切換「轉換器模式」與「歷史紀錄模式」",
+		"  ↑ / k       向上移動",
+		"  ↓ / j       向下移動",
+		"  /           搜尋轉換器或歷史內容 (Enter 確認, Esc 清除)",
+		"  Enter       套用／複製選中項目並退出",
+		"  y           套用／複製選中項目並停留",
+		"  t           (歷史模式) 將選中項目載入轉換器",
+		"  p           (歷史模式) 釘選 / 取消釘選",
+		"  d / D       (歷史模式) 刪除單筆 / 清空未釘選",
 		"  r           重新讀取系統剪貼簿",
 		"  ?           開啟 / 關閉說明",
 		"  q / Esc     退出",
@@ -417,7 +718,24 @@ func (m Model) renderFooter() string {
 	if m.searching {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
-	return mutedStyle.Render("↑/↓,j/k 移動 • Enter 套用並退出 • y 套用並停留 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+	if m.mode == modeHistory {
+		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • / 搜尋 • q 退出")
+	}
+	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用並退出 • y 套用並停留 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+}
+
+func oneLineSummary(s string, maxWidth int) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "(空字串)"
+	}
+	runes := []rune(s)
+	if len(runes) > maxWidth {
+		return string(runes[:max(1, maxWidth-1)]) + "…"
+	}
+	return s
 }
 
 func truncatePreview(s string, maxWidth, maxLines int) string {
