@@ -54,6 +54,7 @@ cliptonum
 
 ```bash
 cliptonum clean              # 立即移除剪貼簿中的非數字字元（同 -n / --digits）
+cliptonum tray               # 啟動 Windows 工具列系統匣常駐圖示（含背景歷史記錄）
 cliptonum daemon             # 啟動背景歷史監聽常駐程式
 cliptonum daemon status      # 查看背景常駐程式 PID 狀態
 cliptonum service install    # 一鍵安裝開機背景常駐服務 (亦支援 uninstall / status)

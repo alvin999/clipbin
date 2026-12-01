@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/alvin999/cliptonum/internal/service"
 	"github.com/alvin999/cliptonum/internal/storage"
 	"github.com/alvin999/cliptonum/internal/transform"
+	"github.com/alvin999/cliptonum/internal/tray"
 	"github.com/alvin999/cliptonum/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -39,6 +41,8 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 		return runClean(ctx, provider, cfg, out)
 	case "daemon":
 		return runDaemon(ctx, args[1:], provider, cfg, out)
+	case "tray":
+		return runTray(ctx, provider, cfg)
 	case "service":
 		return runService(args[1:], out)
 	case "help", "-h", "--help":
@@ -183,6 +187,55 @@ func runDaemon(ctx context.Context, args []string, provider clipboard.Provider, 
 	return d.Run(sigCtx)
 }
 
+func runTray(ctx context.Context, provider clipboard.Provider, cfg config.Config) error {
+	trayCtx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	// Run background clipboard history recorder alongside the tray icon if DB opens cleanly.
+	if dbPath, err := storage.DefaultDBPath(); err == nil {
+		if st, err := storage.Open(dbPath); err == nil {
+			defer st.Close()
+			cacheDir, _ := storage.DefaultImageCacheDir()
+			var ttl time.Duration
+			if cfg.HistoryTTLDays > 0 {
+				ttl = time.Duration(cfg.HistoryTTLDays) * 24 * time.Hour
+			}
+			d := daemon.New(provider, st, daemon.Options{
+				MaxItems:       cfg.MaxHistoryItems,
+				TTL:            ttl,
+				IgnoreKeywords: cfg.IgnoreKeywords,
+				ImageCacheDir:  cacheDir,
+			})
+			go func() {
+				_ = d.Run(trayCtx)
+			}()
+		}
+	}
+
+	exePath, _ := os.Executable()
+	_, wtErr := exec.LookPath("wt.exe")
+	hasWT := wtErr == nil
+
+	return tray.Run(trayCtx, tray.Options{
+		Tooltip: "cliptonum - 剪貼簿管理與轉換",
+		Callbacks: tray.Callbacks{
+			OnOpenTUI: func() {
+				if exePath == "" {
+					return
+				}
+				name, cmdArgs := tray.LaunchTerminalCommand(exePath, hasWT)
+				_ = exec.Command(name, cmdArgs...).Start()
+			},
+			OnClean: func() {
+				_ = runClean(trayCtx, provider, cfg, io.Discard)
+			},
+			OnExit: func() {
+				cancel()
+			},
+		},
+	})
+}
+
 func runClean(ctx context.Context, provider clipboard.Provider, cfg config.Config, out io.Writer) error {
 	original, err := provider.ReadText(ctx)
 	if err != nil {
@@ -215,6 +268,7 @@ func printHelp(out io.Writer) {
 
 用法:
   cliptonum                 直接啟動互動式 TUI 介面
+  cliptonum tray            啟動系統匣常駐圖示並於背景記錄歷史 (Windows)
   cliptonum daemon          啟動背景剪貼簿歷史監聽常駐程式
   cliptonum daemon status   查看常駐程式 PID 狀態
   cliptonum service install 安裝開機自動背景常駐服務 (支援 uninstall / status)

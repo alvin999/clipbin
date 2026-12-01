@@ -18,10 +18,10 @@ type Info struct {
 	Platform  string
 }
 
-// RenderWindowsVBS returns the VBScript content that launches cliptonum daemon silently.
+// RenderWindowsVBS returns the VBScript content that launches cliptonum tray silently.
 func RenderWindowsVBS(binaryPath string) string {
 	escaped := strings.ReplaceAll(binaryPath, `"`, `""`)
-	return fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.Run \"\"\"%s\"\" daemon\", 0, False\r\n", escaped)
+	return fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.Run \"\"\"%s\"\" tray\", 0, False\r\n", escaped)
 }
 
 // RenderDarwinPlist returns the launchd plist XML for macOS user agents.

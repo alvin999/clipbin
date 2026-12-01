@@ -9,7 +9,7 @@ import (
 
 func TestRenderTemplates(t *testing.T) {
 	vbs := RenderWindowsVBS(`C:\Tools\cliptonum.exe`)
-	if !strings.Contains(vbs, `""C:\Tools\cliptonum.exe"" daemon`) {
+	if !strings.Contains(vbs, `""C:\Tools\cliptonum.exe"" tray`) {
 		t.Fatalf("unexpected Windows VBS template: %s", vbs)
 	}
 
