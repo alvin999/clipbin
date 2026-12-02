@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/alvin999/clipbin/internal/clipboard"
 	"github.com/alvin999/clipbin/internal/config"
 	"github.com/alvin999/clipbin/internal/daemon"
+	"github.com/alvin999/clipbin/internal/instance"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	"github.com/alvin999/clipbin/internal/tui"
@@ -28,12 +30,15 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 	cfg := loadConfigOrDefault()
 
 	if len(args) == 0 {
-		return runTUI(ctx, provider, cfg)
+		return runTUI(ctx, provider, cfg, false)
 	}
 
 	switch args[0] {
+	case "--new":
+		return runTUI(ctx, provider, cfg, true)
 	case "tui":
-		return runTUI(ctx, provider, cfg)
+		allowNew := len(args) > 1 && args[1] == "--new"
+		return runTUI(ctx, provider, cfg, allowNew)
 	case "clean", "-n", "--digits":
 		return runTransform(ctx, provider, cfg, "digits-only", out)
 	case "apply":
@@ -83,7 +88,22 @@ func openDefaultStore() *storage.Store {
 	return st
 }
 
-func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config) error {
+func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config, allowNew bool) error {
+	var progPtr atomic.Pointer[tea.Program]
+	if !allowNew {
+		guard, focused, err := instance.TryFocusOrAcquire("", func() {
+			if p := progPtr.Load(); p != nil {
+				p.Send(tui.ExternalFocusMsg{})
+			}
+		})
+		if err == nil && focused {
+			return nil
+		}
+		if guard != nil {
+			defer guard.Close()
+		}
+	}
+
 	store := openDefaultStore()
 	if store != nil {
 		defer store.Close()
@@ -98,6 +118,7 @@ func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config)
 		ImageCacheDir:      cacheDir,
 	})
 	prog := tea.NewProgram(model, tea.WithAltScreen())
+	progPtr.Store(prog)
 	_, err := prog.Run()
 	return err
 }

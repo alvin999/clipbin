@@ -60,6 +60,9 @@ type imageSavedMsg struct {
 	err  error
 }
 
+// ExternalFocusMsg is sent when a secondary invocation wakes up the active TUI window.
+type ExternalFocusMsg struct{}
+
 type writeResultMsg struct {
 	text        string
 	quitOnWrite bool
@@ -454,6 +457,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusIsErr = false
 		}
 		return m, nil
+
+	case ExternalFocusMsg:
+		m.statusMsg = "已喚醒視窗並重新讀取剪貼簿"
+		m.statusIsErr = false
+		return m, m.loadClipboardCmd()
 
 	case writeResultMsg:
 		if msg.err != nil {
