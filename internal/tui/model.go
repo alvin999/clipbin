@@ -12,6 +12,7 @@ import (
 	"github.com/alvin999/clipbin/internal/shortcut"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -23,6 +24,28 @@ const (
 	modeTransform viewMode = iota
 	modeHistory
 )
+
+type historyFilter int
+
+const (
+	filterAll historyFilter = iota
+	filterPinned
+	filterText
+	filterImage
+)
+
+func (f historyFilter) label() string {
+	switch f {
+	case filterPinned:
+		return "僅釘選"
+	case filterText:
+		return "僅文字"
+	case filterImage:
+		return "僅圖片"
+	default:
+		return "全部"
+	}
+}
 
 type clipboardLoadedMsg struct {
 	text string
@@ -69,10 +92,13 @@ type Model struct {
 	quitOnEnter     bool
 	maxHistoryItems int
 
-	mode        viewMode
-	searchInput textinput.Model
-	searching   bool
-	showHelp    bool
+	mode          viewMode
+	historyFilter historyFilter
+	searchInput   textinput.Model
+	searching     bool
+	editing       bool
+	editArea      textarea.Model
+	showHelp      bool
 
 	showShortcut     bool
 	shortcutStep     int
@@ -119,6 +145,11 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 	ti.CharLimit = 64
 	ti.Width = 28
 
+	ea := textarea.New()
+	ea.Placeholder = "在此直接編輯剪貼簿文字..."
+	ea.ShowLineNumbers = false
+	ea.CharLimit = 0
+
 	transformers := registry.List()
 	cursor := 0
 	if opts.DefaultTransformer != "" {
@@ -146,6 +177,7 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		mode:            initialMode,
 		cursor:          cursor,
 		searchInput:     ti,
+		editArea:        ea,
 		shortcutInput:   newShortcutInput(),
 		width:           100,
 		height:          28,
@@ -202,13 +234,42 @@ func (m Model) loadClipboardCmd() tea.Cmd {
 }
 
 func (m Model) loadHistoryCmd() tea.Cmd {
+	filter := m.historyFilter
+	query := m.searchInput.Value()
 	return func() tea.Msg {
 		if m.store == nil {
 			return historyLoadedMsg{}
 		}
-		entries, err := m.store.List(m.searchInput.Value())
-		return historyLoadedMsg{entries: entries, err: err}
+		entries, err := m.store.List(query)
+		if err != nil {
+			return historyLoadedMsg{err: err}
+		}
+		return historyLoadedMsg{entries: filterHistoryEntries(entries, filter)}
 	}
+}
+
+func filterHistoryEntries(entries []storage.Entry, f historyFilter) []storage.Entry {
+	if f == filterAll {
+		return entries
+	}
+	out := make([]storage.Entry, 0, len(entries))
+	for _, e := range entries {
+		switch f {
+		case filterPinned:
+			if e.Pinned {
+				out = append(out, e)
+			}
+		case filterText:
+			if e.Format == clipboard.FormatText {
+				out = append(out, e)
+			}
+		case filterImage:
+			if e.Format == clipboard.FormatImage {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 func (m Model) writeImageCmd(imagePath string, quitOnWrite bool) tea.Cmd {
@@ -345,6 +406,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showShortcut {
 			return m.handleShortcutKey(msg)
 		}
+		if m.editing {
+			return m.handleEditKey(msg)
+		}
 		if m.searching {
 			return m.handleSearchKey(msg)
 		}
@@ -352,6 +416,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.editing = false
+		m.editArea.Blur()
+		m.statusMsg = "已取消自由編輯"
+		m.statusIsErr = false
+		return m, nil
+	case "ctrl+s":
+		text := m.editArea.Value()
+		m.editing = false
+		m.editArea.Blur()
+		m.original = text
+		m.hasText = text != ""
+		m.recomputePreview()
+		return m, m.writeClipboardCmd(text, false)
+	}
+	var cmd tea.Cmd
+	m.editArea, cmd = m.editArea.Update(msg)
+	return m, cmd
 }
 
 func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -446,8 +532,56 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.mode == modeHistory {
 			return m.sendHistoryToTransform()
 		}
+	case "f":
+		if m.mode == modeHistory {
+			m.historyFilter = (m.historyFilter + 1) % 4
+			m.historyCursor = 0
+			m.statusMsg = "篩選: " + m.historyFilter.label()
+			m.statusIsErr = false
+			return m, m.loadHistoryCmd()
+		}
+	case "e":
+		if m.mode == modeTransform {
+			m.startEditing()
+			return m, textarea.Blink
+		}
+	case " ":
+		if m.mode == modeTransform {
+			if !m.hasText || m.previewErr != nil {
+				return m, nil
+			}
+			m.original = m.previewText
+			m.recomputePreview()
+			m.statusMsg = "已將轉換結果設為新編輯基準"
+			m.statusIsErr = false
+			return m, nil
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if m.mode == modeHistory {
+			idx := int(msg.String()[0] - '1')
+			if idx >= 0 && idx < len(m.history) {
+				m.historyCursor = idx
+				return m.applySelected(m.quitOnEnter)
+			}
+		}
 	}
 	return m, nil
+}
+
+func (m *Model) startEditing() {
+	m.editing = true
+	if m.hasText {
+		m.editArea.SetValue(m.original)
+	} else {
+		m.editArea.SetValue("")
+	}
+	editW := max(24, m.width-max(30, m.width*38/100)-8)
+	editH := max(6, m.height-12)
+	m.editArea.SetWidth(editW)
+	m.editArea.SetHeight(editH)
+	m.editArea.Focus()
+	m.statusMsg = "進入自由編輯模式（Ctrl+S 儲存並複製，Esc 取消）"
+	m.statusIsErr = false
 }
 
 func (m *Model) moveCursor(delta int) {
@@ -753,7 +887,11 @@ func (m Model) renderTransformerList(width, height int) string {
 
 func (m Model) renderHistoryList(width, height int) string {
 	var b strings.Builder
-	b.WriteString(sectionTitleStyle.Render("剪貼簿歷史紀錄"))
+	title := "剪貼簿歷史紀錄"
+	if m.historyFilter != filterAll {
+		title = fmt.Sprintf("%s [%s]", title, m.historyFilter.label())
+	}
+	b.WriteString(sectionTitleStyle.Render(title))
 	b.WriteByte('\n')
 
 	if m.searching {
@@ -776,20 +914,25 @@ func (m Model) renderHistoryList(width, height int) string {
 	} else {
 		for i := start; i < end; i++ {
 			e := m.history[i]
-			marker := "  "
-			if e.Pinned {
-				marker = "★ "
-			} else if m.hasText && e.Format == clipboard.FormatText && e.Content == m.original {
-				marker = "● "
+			idxPrefix := "  "
+			if i < 9 {
+				idxPrefix = fmt.Sprintf("%d.", i+1)
 			}
-			label := oneLineSummary(e.Content, max(12, width-8))
+			marker := " "
+			if e.Pinned {
+				marker = "★"
+			} else if m.hasText && e.Format == clipboard.FormatText && e.Content == m.original {
+				marker = "●"
+			}
+			prefix := idxPrefix + marker
+			label := oneLineSummary(e.Content, max(12, width-9))
 			if e.Format == clipboard.FormatImage {
 				label = fmt.Sprintf("[圖片 %dx%d]", e.ImageWidth, e.ImageHeight)
 			}
 			if i == m.historyCursor {
-				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(marker + label))
+				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(prefix + label))
 			} else {
-				b.WriteString(normalItemStyle.Render(marker + label))
+				b.WriteString(normalItemStyle.Render(prefix + label))
 			}
 			if i < end-1 {
 				b.WriteByte('\n')
@@ -806,6 +949,14 @@ func (m Model) renderHistoryList(width, height int) string {
 
 func (m Model) renderPreviewPanel(width, height int) string {
 	var b strings.Builder
+
+	if m.editing {
+		b.WriteString(sectionTitleStyle.Render("自由編輯文字"))
+		b.WriteString("  " + mutedStyle.Render("Ctrl+S 儲存並複製 • Esc 取消"))
+		b.WriteString("\n\n")
+		b.WriteString(m.editArea.View())
+		return focusedPanelStyle.Width(width).Height(height).Render(b.String())
+	}
 
 	var desc string
 	if len(m.transformers) > 0 && m.cursor < len(m.transformers) {
@@ -875,9 +1026,13 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  Enter       套用／複製選中項目",
 		"  y           套用／複製選中項目並保留畫面",
 		"  Q           套用／複製選中項目並退出",
+		"  1..9        (剪貼簿) 快速複製對應編號項目",
+		"  f           (剪貼簿) 循環切換篩選 (全部/釘選/文字/圖片)",
 		"  t           (剪貼簿) 僅文字項目載入編輯／轉換",
 		"  p           (剪貼簿) 釘選 / 取消釘選",
 		"  d / D       (剪貼簿) 刪除單筆 / 清空未釘選",
+		"  e           (編輯/轉換) 進入自由文字編輯模式 (Ctrl+S 儲存)",
+		"  Space       (編輯/轉換) 將預覽結果設為新編輯基準（串接轉換）",
 		"  r           重新讀取系統剪貼簿",
 		"  s           設定全域快速鍵（免背景常駐）",
 		"  ?           開啟 / 關閉說明",
@@ -893,10 +1048,13 @@ func (m Model) renderFooter() string {
 	if m.searching {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
-	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 帶入編輯 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • p 釘選 • d 刪除 • s 快速鍵 • / 搜尋 • ? 說明 • q 退出")
+	if m.editing {
+		return mutedStyle.Render("自由編輯: Ctrl+S 儲存並複製 • Esc 取消")
 	}
-	return mutedStyle.Render("Tab 回剪貼簿 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • s 快速鍵 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+	if m.mode == modeHistory {
+		return mutedStyle.Render("Tab 帶入編輯 • 1-9 快選 • f 篩選 • Enter 複製 • p 釘選 • d 刪除 • / 搜尋 • ? 說明 • q 退出")
+	}
+	return mutedStyle.Render("Tab 回剪貼簿 • e 自由編輯 • Space 串接結果 • Enter 套用 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
 
 func oneLineSummary(s string, maxWidth int) string {

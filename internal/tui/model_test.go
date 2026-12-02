@@ -241,3 +241,88 @@ func TestShortcutModalNavigation(t *testing.T) {
 		t.Fatal("expected second Esc to close shortcut modal")
 	}
 }
+
+func TestModelQuickPickAndHistoryFilter(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	_, _ = st.AddText("first-item", 50)
+	second, _ := st.AddText("second-item", 50)
+	_, _ = st.TogglePin(second.ID)
+
+	m := NewModelWithStore(ctx, p, transform.NewDefaultRegistry(), st)
+	updated, _ := m.Update(m.loadHistoryCmd()())
+	model := updated.(Model)
+
+	// Press '2' to quick-copy the 2nd item ("first-item").
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	if cmd == nil {
+		t.Fatal("expected write command on quick pick '2'")
+	}
+	updated, _ = updated.Update(cmd())
+	model = updated.(Model)
+
+	got, _ := p.ReadText(ctx)
+	if got != "first-item" {
+		t.Fatalf("expected quick pick '2' to copy first-item, got %q", got)
+	}
+
+	// Press 'f' to cycle filter to pinned-only.
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	model = updated.(Model)
+	if model.historyFilter != filterPinned {
+		t.Fatalf("expected filterPinned after 'f', got %v", model.historyFilter)
+	}
+	if cmd == nil {
+		t.Fatal("expected loadHistoryCmd after 'f'")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if len(model.history) != 1 || !model.history[0].Pinned {
+		t.Fatalf("expected only 1 pinned item, got %d", len(model.history))
+	}
+}
+
+func TestModelInlineEditAndChainTransform(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	_ = p.WriteText(ctx, "Order: 12-34")
+
+	m := NewModel(ctx, p, transform.NewDefaultRegistry())
+	updated, _ := m.Update(m.loadClipboardCmd()())
+	model := updated.(Model)
+
+	// Space chains the digits-only preview ("1234") as the new original input.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+	if model.original != "1234" {
+		t.Fatalf("expected chained original to be 1234, got %q", model.original)
+	}
+
+	// Press 'e' to enter inline editing, update text, and save with Ctrl+S.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	model = updated.(Model)
+	if !model.editing {
+		t.Fatal("expected editing=true after 'e'")
+	}
+	model.editArea.SetValue("edited-999")
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	model = updated.(Model)
+	if model.editing {
+		t.Fatal("expected editing=false after Ctrl+S")
+	}
+	if cmd == nil {
+		t.Fatal("expected write command on Ctrl+S")
+	}
+	_, _ = model.Update(cmd())
+
+	got, _ := p.ReadText(ctx)
+	if got != "edited-999" {
+		t.Fatalf("expected clipboard to contain edited-999, got %q", got)
+	}
+}
