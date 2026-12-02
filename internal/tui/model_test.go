@@ -407,3 +407,26 @@ func TestModelPreviewScroll(t *testing.T) {
 		t.Fatalf("expected previewScroll=0 after PgUp, got %d", model.previewScroll)
 	}
 }
+
+func TestModelExternalFocusReloadsClipboard(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	_ = p.WriteText(ctx, "initial")
+
+	m := NewModel(ctx, p, transform.NewDefaultRegistry())
+	updated, _ := m.Update(m.loadClipboardCmd()())
+	model := updated.(Model)
+
+	// Update clipboard externally, then simulate ExternalFocusMsg from a secondary shortcut launch.
+	_ = p.WriteText(ctx, "updated-999")
+	updated, cmd := model.Update(ExternalFocusMsg{})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected ExternalFocusMsg to return loadClipboardCmd")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if model.original != "updated-999" {
+		t.Fatalf("expected clipboard reloaded to updated-999, got %q", model.original)
+	}
+}

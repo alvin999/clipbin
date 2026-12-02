@@ -229,7 +229,8 @@ func printHelp(out io.Writer) {
 	_, _ = fmt.Fprintln(out, `cliptonum - 跨平台 TUI 剪貼簿轉換與管理工具
 
 用法:
-  cliptonum               直接啟動互動式 TUI 介面
+  cliptonum               直接啟動互動式 TUI 介面（若已開啟則喚醒至前景）
+  cliptonum --new         強制開啟新的 TUI 視窗
   cliptonum apply <id>    以指定轉換器直接處理剪貼簿內容並寫回
   cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
   cliptonum save [path]   將剪貼簿中的圖片儲存為檔案（支援 .png / .jpg）
