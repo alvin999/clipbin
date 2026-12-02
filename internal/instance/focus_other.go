@@ -1,9 +1,11 @@
+//go:build !windows && !darwin && !linux
+
 package instance
 
 func captureWindowPlatform() WindowInfo {
 	return WindowInfo{}
 }
 
-func focusWindowPlatform(pid int, win WindowInfo) error {
+func focusWindowPlatform(int, WindowInfo) error {
 	return nil
 }
