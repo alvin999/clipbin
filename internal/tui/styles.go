@@ -23,6 +23,17 @@ var (
 			Background(lipgloss.Color("237")).
 			Padding(0, 1)
 
+	activeTabStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("230")).
+			Background(colorPrimary).
+			Padding(0, 1)
+
+	inactiveTabStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("248")).
+				Background(lipgloss.Color("237")).
+				Padding(0, 1)
+
 	panelStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(colorBorder).

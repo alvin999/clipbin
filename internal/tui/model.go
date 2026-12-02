@@ -53,6 +53,7 @@ type watchEventMsg struct {
 type Options struct {
 	QuitOnEnter        bool
 	MaxHistoryItems    int
+	DefaultMode        string
 	DefaultTransformer string
 }
 
@@ -129,6 +130,11 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		}
 	}
 
+	initialMode := modeTransform
+	if store != nil && strings.ToLower(strings.TrimSpace(opts.DefaultMode)) != "transform" {
+		initialMode = modeHistory
+	}
+
 	m := Model{
 		ctx:             ctx,
 		provider:        provider,
@@ -137,6 +143,7 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		transformers:    transformers,
 		quitOnEnter:     opts.QuitOnEnter,
 		maxHistoryItems: opts.MaxHistoryItems,
+		mode:            initialMode,
 		cursor:          cursor,
 		searchInput:     ti,
 		shortcutInput:   newShortcutInput(),
@@ -389,12 +396,11 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusIsErr = false
 			return m, nil
 		}
-		if m.mode == modeTransform {
-			m.mode = modeHistory
-			return m, m.loadHistoryCmd()
+		if m.mode == modeHistory {
+			return m.switchHistoryToTransform(true)
 		}
-		m.mode = modeTransform
-		return m, nil
+		m.mode = modeHistory
+		return m, m.loadHistoryCmd()
 	case "/":
 		m.searching = true
 		m.searchInput.Focus()
@@ -559,21 +565,32 @@ func (m Model) clearUnpinnedHistory() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) sendHistoryToTransform() (tea.Model, tea.Cmd) {
-	if len(m.history) == 0 || m.historyCursor >= len(m.history) {
+	return m.switchHistoryToTransform(false)
+}
+
+func (m Model) switchHistoryToTransform(allowNonText bool) (tea.Model, tea.Cmd) {
+	if len(m.history) > 0 && m.historyCursor < len(m.history) {
+		entry := m.history[m.historyCursor]
+		if entry.Format != clipboard.FormatText {
+			if !allowNonText {
+				m.statusMsg = "僅文字項目可送入轉換器"
+				m.statusIsErr = true
+				return m, nil
+			}
+			m.mode = modeTransform
+			m.statusMsg = "圖片項目不支援文字編輯，保留目前文字基準"
+			m.statusIsErr = false
+			return m, nil
+		}
+		m.original = entry.Content
+		m.hasText = true
+		m.recomputePreview()
+		m.statusMsg = "已載入選中剪貼簿項目至編輯／轉換"
+		m.statusIsErr = false
+	} else if !allowNonText {
 		return m, nil
 	}
-	entry := m.history[m.historyCursor]
-	if entry.Format != clipboard.FormatText {
-		m.statusMsg = "僅文字項目可送入轉換器"
-		m.statusIsErr = true
-		return m, nil
-	}
-	m.original = entry.Content
-	m.hasText = true
 	m.mode = modeTransform
-	m.recomputePreview()
-	m.statusMsg = "已載入歷史項目至轉換器"
-	m.statusIsErr = false
 	return m, nil
 }
 
@@ -645,12 +662,22 @@ func (m Model) renderHeader() string {
 	if m.provider != nil {
 		backend = m.provider.Name()
 	}
-	modeLabel := "轉換器"
-	if m.mode == modeHistory {
-		modeLabel = fmt.Sprintf("歷史紀錄 (%d)", len(m.history))
-	}
 	title := headerStyle.Render("clipbin（可立秉）TUI")
-	modeBadge := badgeStyle.Render("模式: " + modeLabel)
+
+	historyLabel := fmt.Sprintf("1. 剪貼簿 (%d)", len(m.history))
+	transformLabel := "2. 編輯/轉換"
+	var historyTab, transformTab string
+	if m.mode == modeHistory {
+		historyTab = activeTabStyle.Render(historyLabel)
+		transformTab = inactiveTabStyle.Render(transformLabel + " (Tab)")
+	} else {
+		if m.store != nil {
+			historyTab = inactiveTabStyle.Render(historyLabel + " (Tab)")
+		} else {
+			historyTab = inactiveTabStyle.Render("剪貼簿 (未啟用)")
+		}
+		transformTab = activeTabStyle.Render(transformLabel)
+	}
 	backendBadge := badgeStyle.Render("後端: " + backend)
 
 	status := ""
@@ -662,7 +689,7 @@ func (m Model) renderHeader() string {
 		}
 	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", modeBadge, " ", backendBadge, status)
+	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", historyTab, " ", transformTab, " ", backendBadge, status)
 }
 
 func (m Model) renderLeftPanel(width, height int) string {
@@ -749,18 +776,20 @@ func (m Model) renderHistoryList(width, height int) string {
 	} else {
 		for i := start; i < end; i++ {
 			e := m.history[i]
-			pin := "  "
+			marker := "  "
 			if e.Pinned {
-				pin = "★ "
+				marker = "★ "
+			} else if m.hasText && e.Format == clipboard.FormatText && e.Content == m.original {
+				marker = "● "
 			}
 			label := oneLineSummary(e.Content, max(12, width-8))
 			if e.Format == clipboard.FormatImage {
 				label = fmt.Sprintf("[圖片 %dx%d]", e.ImageWidth, e.ImageHeight)
 			}
 			if i == m.historyCursor {
-				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(pin + label))
+				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(marker + label))
 			} else {
-				b.WriteString(normalItemStyle.Render(pin + label))
+				b.WriteString(normalItemStyle.Render(marker + label))
 			}
 			if i < end-1 {
 				b.WriteByte('\n')
@@ -839,16 +868,16 @@ func (m Model) renderHelpPanel(width, height int) string {
 	help := strings.Join([]string{
 		sectionTitleStyle.Render("快捷鍵說明"),
 		"",
-		"  Tab         切換「轉換器模式」與「歷史紀錄模式」",
+		"  Tab         在「剪貼簿」與「編輯／轉換」間切換（帶入選中文字）",
 		"  ↑ / k       向上移動",
 		"  ↓ / j       向下移動",
-		"  /           搜尋轉換器或歷史內容 (Enter 確認, Esc 清除)",
+		"  /           搜尋剪貼簿或轉換器 (Enter 確認, Esc 清除)",
 		"  Enter       套用／複製選中項目",
 		"  y           套用／複製選中項目並保留畫面",
 		"  Q           套用／複製選中項目並退出",
-		"  t           (歷史模式) 將選中項目載入轉換器",
-		"  p           (歷史模式) 釘選 / 取消釘選",
-		"  d / D       (歷史模式) 刪除單筆 / 清空未釘選",
+		"  t           (剪貼簿) 僅文字項目載入編輯／轉換",
+		"  p           (剪貼簿) 釘選 / 取消釘選",
+		"  d / D       (剪貼簿) 刪除單筆 / 清空未釘選",
 		"  r           重新讀取系統剪貼簿",
 		"  s           設定全域快速鍵（免背景常駐）",
 		"  ?           開啟 / 關閉說明",
@@ -865,9 +894,9 @@ func (m Model) renderFooter() string {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
 	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 切轉換器 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • t 進轉換器 • p 釘選 • d 刪除 • s 快速鍵 • / 搜尋 • q 退出")
+		return mutedStyle.Render("Tab 帶入編輯 • ↑/↓ 移動 • Enter 複製 • Q 複製並退出 • p 釘選 • d 刪除 • s 快速鍵 • / 搜尋 • ? 說明 • q 退出")
 	}
-	return mutedStyle.Render("Tab 切歷史 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • s 快速鍵 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
+	return mutedStyle.Render("Tab 回剪貼簿 • ↑/↓,j/k 移動 • Enter 套用 • Q 套用並退出 • s 快速鍵 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
 
 func oneLineSummary(s string, maxWidth int) string {

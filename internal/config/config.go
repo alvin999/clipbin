@@ -23,6 +23,7 @@ type CustomTransformer struct {
 type Config struct {
 	MaxHistoryItems    int                 `toml:"max_history_items"`
 	HistoryTTLDays     int                 `toml:"history_ttl_days"`
+	DefaultMode        string              `toml:"default_mode"`
 	DefaultTransformer string              `toml:"default_transformer"`
 	QuitOnEnter        bool                `toml:"quit_on_enter"`
 	IgnoreKeywords     []string            `toml:"ignore_keywords"`
@@ -34,6 +35,7 @@ func Default() Config {
 	return Config{
 		MaxHistoryItems:    200,
 		HistoryTTLDays:     30,
+		DefaultMode:        "history",
 		DefaultTransformer: "digits-only",
 		QuitOnEnter:        false,
 	}

@@ -90,6 +90,7 @@ func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config)
 	model := tui.NewModelWithOptions(ctx, provider, buildRegistry(cfg), store, tui.Options{
 		QuitOnEnter:        cfg.QuitOnEnter,
 		MaxHistoryItems:    cfg.MaxHistoryItems,
+		DefaultMode:        cfg.DefaultMode,
 		DefaultTransformer: cfg.DefaultTransformer,
 	})
 	prog := tea.NewProgram(model, tea.WithAltScreen())

@@ -107,24 +107,19 @@ func TestModelHistoryModePinAndSendToTransform(t *testing.T) {
 	_, _ = st.AddText("beta-222", 50)
 
 	m := NewModelWithStore(ctx, p, transform.NewDefaultRegistry(), st)
+	if m.mode != modeHistory {
+		t.Fatal("expected NewModelWithStore to default to modeHistory")
+	}
 
-	// Switch to history mode via Tab.
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Load history entries on init.
+	updated, _ := m.Update(m.loadHistoryCmd()())
 	model := updated.(Model)
-	if model.mode != modeHistory {
-		t.Fatal("expected modeHistory after Tab")
-	}
-	if cmd == nil {
-		t.Fatal("expected loadHistoryCmd on Tab")
-	}
-	updated, _ = model.Update(cmd())
-	model = updated.(Model)
 	if len(model.history) != 2 {
 		t.Fatalf("expected 2 history items, got %d", len(model.history))
 	}
 
 	// Pin first item.
-	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	model = updated.(Model)
 	if cmd != nil {
 		updated, _ = model.Update(cmd())
@@ -134,14 +129,39 @@ func TestModelHistoryModePinAndSendToTransform(t *testing.T) {
 		t.Fatal("expected first history item to be pinned")
 	}
 
-	// Send selected history item to transformer mode via 't'.
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	// Switch to transformer mode via Tab and verify selected item is loaded.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyTab})
 	model = updated.(Model)
 	if model.mode != modeTransform {
-		t.Fatal("expected modeTransform after 't'")
+		t.Fatal("expected modeTransform after Tab from history")
 	}
 	if model.previewText != "222" && model.previewText != "111" {
-		t.Fatalf("unexpected previewText after loading history: %q", model.previewText)
+		t.Fatalf("unexpected previewText after Tab from history: %q", model.previewText)
+	}
+
+	// Switch back to history mode via Tab.
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model = updated.(Model)
+	if model.mode != modeHistory {
+		t.Fatal("expected modeHistory after second Tab")
+	}
+	if cmd == nil {
+		t.Fatal("expected loadHistoryCmd on Tab back to history")
+	}
+}
+
+func TestModelDefaultModeOverride(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), st, Options{DefaultMode: "transform"})
+	if m.mode != modeTransform {
+		t.Fatalf("expected DefaultMode=transform to start in modeTransform, got %v", m.mode)
 	}
 }
 
