@@ -41,6 +41,8 @@ func Run(ctx context.Context, args []string, provider clipboard.Provider, out io
 			return fmt.Errorf("請指定轉換器 ID，例如：clipbin apply digits-only")
 		}
 		return runTransform(ctx, provider, cfg, args[1], out)
+	case "save":
+		return runSaveImage(ctx, provider, args[1:], out)
 	case "daemon":
 		return runDaemon(ctx, args[1:], provider, cfg, out)
 	case "help", "-h", "--help":
@@ -87,11 +89,13 @@ func runTUI(ctx context.Context, provider clipboard.Provider, cfg config.Config)
 		defer store.Close()
 	}
 
+	cacheDir, _ := storage.DefaultImageCacheDir()
 	model := tui.NewModelWithOptions(ctx, provider, buildRegistry(cfg), store, tui.Options{
 		QuitOnEnter:        cfg.QuitOnEnter,
 		MaxHistoryItems:    cfg.MaxHistoryItems,
 		DefaultMode:        cfg.DefaultMode,
 		DefaultTransformer: cfg.DefaultTransformer,
+		ImageCacheDir:      cacheDir,
 	})
 	prog := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := prog.Run()
@@ -178,6 +182,28 @@ func runTransform(ctx context.Context, provider clipboard.Provider, cfg config.C
 	return nil
 }
 
+func runSaveImage(ctx context.Context, provider clipboard.Provider, args []string, out io.Writer) error {
+	pngData, err := provider.ReadImage(ctx)
+	if err != nil {
+		if errors.Is(err, clipboard.ErrEmpty) {
+			_, _ = fmt.Fprintln(out, "剪貼簿中沒有圖片內容。")
+			return nil
+		}
+		return fmt.Errorf("讀取剪貼簿圖片失敗: %w", err)
+	}
+
+	targetPath := fmt.Sprintf("clipbin_%s.png", time.Now().Format("20060102_150405"))
+	if len(args) > 0 && args[0] != "" {
+		targetPath = args[0]
+	}
+
+	if err := storage.SaveImageFile(targetPath, pngData); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "已將剪貼簿圖片儲存至：%s（%d bytes）\n", targetPath, len(pngData))
+	return nil
+}
+
 func printHelp(out io.Writer) {
 	_, _ = fmt.Fprintln(out, `cliptonum - 跨平台 TUI 剪貼簿轉換與管理工具
 
@@ -185,6 +211,7 @@ func printHelp(out io.Writer) {
   cliptonum               直接啟動互動式 TUI 介面
   cliptonum apply <id>    以指定轉換器直接處理剪貼簿內容並寫回
   cliptonum clean | -n    快速移除剪貼簿中的非數字字元並寫回
+  cliptonum save [path]   將剪貼簿中的圖片儲存為檔案（支援 .png / .jpg）
   cliptonum daemon        於目前終端機啟動剪貼簿歷史監聽
   cliptonum daemon status 查看監聽程式 PID 狀態
   cliptonum help          顯示此說明訊息`)

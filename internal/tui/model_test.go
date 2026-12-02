@@ -1,7 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -324,5 +329,81 @@ func TestModelInlineEditAndChainTransform(t *testing.T) {
 	got, _ := p.ReadText(ctx)
 	if got != "edited-999" {
 		t.Fatalf("expected clipboard to contain edited-999, got %q", got)
+	}
+}
+
+func TestModelAutoCachesImageAndSavesToFile(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{G: 200, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png.Encode failed: %v", err)
+	}
+	if err := p.WriteImage(ctx, pngBuf.Bytes()); err != nil {
+		t.Fatalf("WriteImage failed: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	st, err := storage.Open(filepath.Join(tmpDir, "history.db"))
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), st, Options{
+		ImageCacheDir: filepath.Join(tmpDir, "images"),
+	})
+
+	updated, cmd := m.Update(m.loadClipboardCmd()())
+	model := updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected loadHistoryCmd after image load")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if len(model.history) != 1 || model.history[0].Format != clipboard.FormatImage {
+		t.Fatalf("expected 1 cached image entry, got %+v", model.history)
+	}
+
+	// Press 'w' to open save image prompt, set target path, and press Enter.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	model = updated.(Model)
+	if !model.savingImage {
+		t.Fatal("expected savingImage=true after 'w'")
+	}
+	outPath := filepath.Join(tmpDir, "exported.png")
+	model.savePathInput.SetValue(outPath)
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected saveImageToFileCmd on Enter")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if model.statusIsErr {
+		t.Fatalf("unexpected error saving image: %s", model.statusMsg)
+	}
+	if data, err := os.ReadFile(outPath); err != nil || len(data) == 0 {
+		t.Fatalf("expected exported png file, err=%v len=%d", err, len(data))
+	}
+}
+
+func TestModelPreviewScroll(t *testing.T) {
+	p := clipboard.NewMemoryProvider()
+	m := NewModel(context.Background(), p, transform.NewDefaultRegistry())
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	model := updated.(Model)
+	if model.previewScroll != 5 {
+		t.Fatalf("expected previewScroll=5 after PgDown, got %d", model.previewScroll)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	model = updated.(Model)
+	if model.previewScroll != 0 {
+		t.Fatalf("expected previewScroll=0 after PgUp, got %d", model.previewScroll)
 	}
 }

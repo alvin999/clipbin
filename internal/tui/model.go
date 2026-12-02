@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/alvin999/clipbin/internal/clipboard"
@@ -48,7 +49,14 @@ func (f historyFilter) label() string {
 }
 
 type clipboardLoadedMsg struct {
-	text string
+	text        string
+	imageLoaded bool
+	imageBytes  int
+	err         error
+}
+
+type imageSavedMsg struct {
+	path string
 	err  error
 }
 
@@ -78,6 +86,7 @@ type Options struct {
 	MaxHistoryItems    int
 	DefaultMode        string
 	DefaultTransformer string
+	ImageCacheDir      string
 }
 
 // Model represents the main interactive Bubble Tea state for clipbin.
@@ -91,6 +100,7 @@ type Model struct {
 
 	quitOnEnter     bool
 	maxHistoryItems int
+	imageCacheDir   string
 
 	mode          viewMode
 	historyFilter historyFilter
@@ -98,6 +108,10 @@ type Model struct {
 	searching     bool
 	editing       bool
 	editArea      textarea.Model
+	savingImage   bool
+	savePathInput textinput.Model
+	saveSrcPath   string
+	previewScroll int
 	showHelp      bool
 
 	showShortcut     bool
@@ -150,6 +164,11 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 	ea.ShowLineNumbers = false
 	ea.CharLimit = 0
 
+	sp := textinput.New()
+	sp.Placeholder = "輸入圖片儲存路徑 (支援 .png / .jpg)..."
+	sp.CharLimit = 260
+	sp.Width = 44
+
 	transformers := registry.List()
 	cursor := 0
 	if opts.DefaultTransformer != "" {
@@ -174,10 +193,12 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		transformers:    transformers,
 		quitOnEnter:     opts.QuitOnEnter,
 		maxHistoryItems: opts.MaxHistoryItems,
+		imageCacheDir:   opts.ImageCacheDir,
 		mode:            initialMode,
 		cursor:          cursor,
 		searchInput:     ti,
 		editArea:        ea,
+		savePathInput:   sp,
 		shortcutInput:   newShortcutInput(),
 		width:           100,
 		height:          28,
@@ -226,10 +247,52 @@ func (m Model) loadClipboardCmd() tea.Cmd {
 			return clipboardLoadedMsg{err: clipboard.ErrUnavailable}
 		}
 		text, err := m.provider.ReadText(m.ctx)
-		if err == nil && m.store != nil && strings.TrimSpace(text) != "" {
-			_, _ = m.store.AddText(text, m.maxHistoryItems)
+		if err == nil {
+			if m.store != nil && strings.TrimSpace(text) != "" {
+				_, _ = m.store.AddText(text, m.maxHistoryItems)
+			}
+			return clipboardLoadedMsg{text: text}
+		}
+		if errors.Is(err, clipboard.ErrEmpty) {
+			if pngData, imgErr := m.provider.ReadImage(m.ctx); imgErr == nil && len(pngData) > 0 {
+				m.recordImageToStore(pngData)
+				return clipboardLoadedMsg{imageLoaded: true, imageBytes: len(pngData)}
+			}
 		}
 		return clipboardLoadedMsg{text: text, err: err}
+	}
+}
+
+func (m Model) recordImageToStore(pngData []byte) bool {
+	if m.store == nil || m.imageCacheDir == "" || len(pngData) == 0 {
+		return false
+	}
+	hash, filePath, w, h, err := storage.SaveImageCache(m.imageCacheDir, pngData)
+	if err != nil {
+		return false
+	}
+	_, err = m.store.AddImage(hash, filePath, w, h, len(pngData), m.maxHistoryItems)
+	return err == nil
+}
+
+func (m Model) saveImageToFileCmd(srcPath, targetPath string) tea.Cmd {
+	return func() tea.Msg {
+		var pngData []byte
+		var err error
+		if srcPath != "" {
+			pngData, err = os.ReadFile(srcPath)
+		} else if m.provider != nil {
+			pngData, err = m.provider.ReadImage(m.ctx)
+		} else {
+			err = clipboard.ErrUnavailable
+		}
+		if err != nil {
+			return imageSavedMsg{path: targetPath, err: err}
+		}
+		if err := storage.SaveImageFile(targetPath, pngData); err != nil {
+			return imageSavedMsg{path: targetPath, err: err}
+		}
+		return imageSavedMsg{path: targetPath}
 	}
 }
 
@@ -321,12 +384,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.statusMsg = fmt.Sprintf("讀取失敗: %v", msg.err)
 				m.statusIsErr = true
 			}
+		} else if msg.imageLoaded {
+			m.original = ""
+			m.hasText = false
+			m.statusMsg = fmt.Sprintf("已載入剪貼簿圖片 (%d bytes)", msg.imageBytes)
+			m.statusIsErr = false
 		} else {
 			m.original = msg.text
 			m.hasText = true
 			m.statusMsg = fmt.Sprintf("已載入剪貼簿 (%d 字元)", utf8.RuneCountInString(msg.text))
 			m.statusIsErr = false
 		}
+		m.previewScroll = 0
 		m.recomputePreview()
 		if m.store != nil {
 			return m, m.loadHistoryCmd()
@@ -350,21 +419,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case watchEventMsg:
 		nextCmd := waitWatchCmd(msg.ch)
-		if msg.ev.Err == nil && msg.ev.Format == clipboard.FormatText && len(msg.ev.Data) > 0 {
-			text := string(msg.ev.Data)
-			if !m.hasText || text != m.original {
-				m.original = text
-				m.hasText = true
-				m.statusMsg = fmt.Sprintf("已自動更新剪貼簿 (%d 字元)", utf8.RuneCountInString(text))
-				m.statusIsErr = false
-				m.recomputePreview()
-				if m.store != nil && strings.TrimSpace(text) != "" {
-					_, _ = m.store.AddText(text, m.maxHistoryItems)
+		if msg.ev.Err == nil && len(msg.ev.Data) > 0 {
+			switch msg.ev.Format {
+			case clipboard.FormatText:
+				text := string(msg.ev.Data)
+				if !m.hasText || text != m.original {
+					m.original = text
+					m.hasText = true
+					m.previewScroll = 0
+					m.statusMsg = fmt.Sprintf("已自動更新剪貼簿 (%d 字元)", utf8.RuneCountInString(text))
+					m.statusIsErr = false
+					m.recomputePreview()
+					if m.store != nil && strings.TrimSpace(text) != "" {
+						_, _ = m.store.AddText(text, m.maxHistoryItems)
+						return m, tea.Batch(nextCmd, m.loadHistoryCmd())
+					}
+				}
+			case clipboard.FormatImage:
+				if m.recordImageToStore(msg.ev.Data) {
+					m.statusMsg = fmt.Sprintf("已自動收集剪貼簿圖片 (%d bytes)", len(msg.ev.Data))
+					m.statusIsErr = false
 					return m, tea.Batch(nextCmd, m.loadHistoryCmd())
 				}
 			}
 		}
 		return m, nextCmd
+
+	case imageSavedMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("圖片儲存失敗: %v", msg.err)
+			m.statusIsErr = true
+		} else {
+			m.statusMsg = fmt.Sprintf("圖片已儲存至: %s", msg.path)
+			m.statusIsErr = false
+		}
+		return m, nil
 
 	case writeResultMsg:
 		if msg.err != nil {
@@ -406,6 +495,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showShortcut {
 			return m.handleShortcutKey(msg)
 		}
+		if m.savingImage {
+			return m.handleSaveImageKey(msg)
+		}
 		if m.editing {
 			return m.handleEditKey(msg)
 		}
@@ -416,6 +508,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func (m Model) handleSaveImageKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.savingImage = false
+		m.savePathInput.Blur()
+		m.statusMsg = "已取消儲存圖片"
+		m.statusIsErr = false
+		return m, nil
+	case "enter":
+		targetPath := strings.TrimSpace(m.savePathInput.Value())
+		if targetPath == "" {
+			m.statusMsg = "請輸入儲存檔案路徑"
+			m.statusIsErr = true
+			return m, nil
+		}
+		m.savingImage = false
+		m.savePathInput.Blur()
+		src := m.saveSrcPath
+		m.saveSrcPath = ""
+		m.statusMsg = "正在儲存圖片..."
+		m.statusIsErr = false
+		return m, m.saveImageToFileCmd(src, targetPath)
+	}
+	var cmd tea.Cmd
+	m.savePathInput, cmd = m.savePathInput.Update(msg)
+	return m, cmd
 }
 
 func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -536,10 +656,21 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.mode == modeHistory {
 			m.historyFilter = (m.historyFilter + 1) % 4
 			m.historyCursor = 0
+			m.previewScroll = 0
 			m.statusMsg = "篩選: " + m.historyFilter.label()
 			m.statusIsErr = false
 			return m, m.loadHistoryCmd()
 		}
+	case "w":
+		if m.mode == modeHistory {
+			return m.startSaveImage()
+		}
+	case "pgdown", "ctrl+d":
+		m.previewScroll += 5
+		return m, nil
+	case "pgup", "ctrl+u":
+		m.previewScroll = max(0, m.previewScroll-5)
+		return m, nil
 	case "e":
 		if m.mode == modeTransform {
 			m.startEditing()
@@ -584,7 +715,30 @@ func (m *Model) startEditing() {
 	m.statusIsErr = false
 }
 
+func (m Model) startSaveImage() (tea.Model, tea.Cmd) {
+	srcPath := ""
+	if len(m.history) > 0 && m.historyCursor < len(m.history) {
+		entry := m.history[m.historyCursor]
+		if entry.Format == clipboard.FormatImage && entry.ImagePath != "" {
+			srcPath = entry.ImagePath
+		} else if entry.Format != clipboard.FormatImage {
+			m.statusMsg = "請先選取圖片項目再儲存檔案"
+			m.statusIsErr = true
+			return m, nil
+		}
+	}
+	m.savingImage = true
+	m.saveSrcPath = srcPath
+	m.savePathInput.SetValue(fmt.Sprintf("clipbin_%s.png", time.Now().Format("20060102_150405")))
+	m.savePathInput.Focus()
+	m.savePathInput.CursorEnd()
+	m.statusMsg = "請輸入圖片儲存路徑（Enter 確認，Esc 取消）"
+	m.statusIsErr = false
+	return m, textinput.Blink
+}
+
 func (m *Model) moveCursor(delta int) {
+	m.previewScroll = 0
 	if m.mode == modeHistory {
 		next := m.historyCursor + delta
 		if next >= 0 && next < len(m.history) {
@@ -983,7 +1137,7 @@ func (m Model) renderPreviewPanel(width, height int) string {
 	} else if m.previewErr != nil {
 		b.WriteString(statusWarnStyle.Render(fmt.Sprintf("轉換錯誤: %v", m.previewErr)))
 	} else {
-		b.WriteString(truncatePreview(m.previewText, max(20, width-4), max(3, height/2-2)))
+		b.WriteString(truncatePreviewWithScroll(m.previewText, max(20, width-4), max(3, height/2-2), m.previewScroll))
 	}
 
 	return panelStyle.Width(width).Height(height).Render(b.String())
@@ -993,6 +1147,16 @@ func (m Model) renderHistoryPreview(width, height int) string {
 	var b strings.Builder
 	b.WriteString(sectionTitleStyle.Render("歷史項目詳情"))
 	b.WriteByte('\n')
+
+	if m.savingImage {
+		b.WriteString(sectionTitleStyle.Render("另存圖片檔案"))
+		b.WriteString("  " + mutedStyle.Render("支援 .png / .jpg"))
+		b.WriteString("\n\n")
+		b.WriteString(m.savePathInput.View())
+		b.WriteString("\n\n")
+		b.WriteString(mutedStyle.Render("Enter 確認儲存 • Esc 取消"))
+		return focusedPanelStyle.Width(width).Height(height).Render(b.String())
+	}
 
 	if len(m.history) == 0 || m.historyCursor >= len(m.history) {
 		b.WriteString(mutedStyle.Render("(未選取任何項目)"))
@@ -1006,10 +1170,11 @@ func (m Model) renderHistoryPreview(width, height int) string {
 	b.WriteString("\n\n")
 
 	if e.Format == clipboard.FormatImage {
-		b.WriteString(fmt.Sprintf("圖片尺寸: %dx%d\n檔案大小: %d bytes\n快取路徑: %s",
-			e.ImageWidth, e.ImageHeight, e.ByteSize, e.ImagePath))
+		b.WriteString(fmt.Sprintf("圖片尺寸: %dx%d\n檔案大小: %d bytes\n快取路徑: %s\n\n%s",
+			e.ImageWidth, e.ImageHeight, e.ByteSize, e.ImagePath,
+			mutedStyle.Render("提示：按 w 可將此圖片另存為檔案")))
 	} else {
-		b.WriteString(truncatePreview(e.Content, max(20, width-4), max(4, height-6)))
+		b.WriteString(truncatePreviewWithScroll(e.Content, max(20, width-4), max(4, height-6), m.previewScroll))
 	}
 
 	return panelStyle.Width(width).Height(height).Render(b.String())
@@ -1028,6 +1193,8 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  Q           套用／複製選中項目並退出",
 		"  1..9        (剪貼簿) 快速複製對應編號項目",
 		"  f           (剪貼簿) 循環切換篩選 (全部/釘選/文字/圖片)",
+		"  w           (剪貼簿) 將選中圖片另存為檔案 (.png/.jpg)",
+		"  PgUp/PgDn   捲動右側預覽內容",
 		"  t           (剪貼簿) 僅文字項目載入編輯／轉換",
 		"  p           (剪貼簿) 釘選 / 取消釘選",
 		"  d / D       (剪貼簿) 刪除單筆 / 清空未釘選",
@@ -1048,11 +1215,14 @@ func (m Model) renderFooter() string {
 	if m.searching {
 		return mutedStyle.Render("搜尋模式: 輸入關鍵字 | Enter 確認 | Esc 取消")
 	}
+	if m.savingImage {
+		return mutedStyle.Render("另存圖片: Enter 確認儲存 • Esc 取消")
+	}
 	if m.editing {
 		return mutedStyle.Render("自由編輯: Ctrl+S 儲存並複製 • Esc 取消")
 	}
 	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 帶入編輯 • 1-9 快選 • f 篩選 • Enter 複製 • p 釘選 • d 刪除 • / 搜尋 • ? 說明 • q 退出")
+		return mutedStyle.Render("Tab 帶入編輯 • 1-9 快選 • f 篩選 • w 存圖 • Enter 複製 • p 釘選 • d 刪除 • ? 說明 • q 退出")
 	}
 	return mutedStyle.Render("Tab 回剪貼簿 • e 自由編輯 • Space 串接結果 • Enter 套用 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
@@ -1072,10 +1242,23 @@ func oneLineSummary(s string, maxWidth int) string {
 }
 
 func truncatePreview(s string, maxWidth, maxLines int) string {
+	return truncatePreviewWithScroll(s, maxWidth, maxLines, 0)
+}
+
+func truncatePreviewWithScroll(s string, maxWidth, maxLines, scrollOffset int) string {
 	if s == "" {
 		return "(空字串)"
 	}
 	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	if scrollOffset >= len(lines) {
+		scrollOffset = max(0, len(lines)-1)
+	}
+	if scrollOffset > 0 {
+		lines = lines[scrollOffset:]
+	}
 	truncatedLines := false
 	if len(lines) > maxLines {
 		lines = lines[:maxLines]
@@ -1087,8 +1270,11 @@ func truncatePreview(s string, maxWidth, maxLines int) string {
 			lines[i] = string(runes[:max(1, maxWidth-1)]) + "…"
 		}
 	}
+	if scrollOffset > 0 {
+		lines = append([]string{mutedStyle.Render(fmt.Sprintf("… (已向下捲動 %d 行)", scrollOffset))}, lines...)
+	}
 	if truncatedLines {
-		lines = append(lines, mutedStyle.Render("… (尚有更多行)"))
+		lines = append(lines, mutedStyle.Render("… (尚有更多行，按 PgDn 捲動)"))
 	}
 	return strings.Join(lines, "\n")
 }
