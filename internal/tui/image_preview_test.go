@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -202,10 +203,19 @@ func TestDetectImageProtocol(t *testing.T) {
 	}
 	t.Setenv("TMUX", "")
 
-	t.Setenv("WT_SESSION", "1")
-	if got := detectImageProtocol(); got != protoSixel {
-		t.Fatalf("expected protoSixel under WT_SESSION, got %v", got)
+	if runtime.GOOS == "windows" {
+		t.Setenv("WT_SESSION", "1")
+		if got := detectImageProtocol(); got != protoSixel {
+			t.Fatalf("expected protoSixel under WT_SESSION, got %v", got)
+		}
+		t.Setenv("WT_SESSION", "")
 	}
+
+	t.Setenv("KONSOLE_VERSION", "230800")
+	if got := detectImageProtocol(); got != protoSixel {
+		t.Fatalf("expected protoSixel under KONSOLE_VERSION, got %v", got)
+	}
+	t.Setenv("KONSOLE_VERSION", "")
 
 	t.Setenv("TERM_PROGRAM", "vscode")
 	if got := detectImageProtocol(); got != protoITerm2 {
