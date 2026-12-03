@@ -56,13 +56,14 @@ jobs:
       - name: Extract Release Notes from CHANGELOG.md
         id: notes
         run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           awk -v tag="${GITHUB_REF_NAME}" '
             $0 ~ "^## \\[" tag "\\]" { found=1; next }
             found && /^## \[/ { exit }
             found { print }
-          ' CHANGELOG.md > release-notes.md
-          if [ -s release-notes.md ]; then
-            echo "args=release --clean --release-notes=release-notes.md" >> "$GITHUB_OUTPUT"
+          ' CHANGELOG.md > "${NOTES_FILE}"
+          if [ -s "${NOTES_FILE}" ]; then
+            echo "args=release --clean --release-notes=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
           else
             echo "args=release --clean" >> "$GITHUB_OUTPUT"
           fi
