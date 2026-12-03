@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -58,6 +59,16 @@ type clipboardLoadedMsg struct {
 type imageSavedMsg struct {
 	path string
 	err  error
+}
+
+type imagePreviewLoadedMsg struct {
+	key      string
+	rendered string
+	err      error
+}
+
+type externalOpenResultMsg struct {
+	err error
 }
 
 // ExternalFocusMsg is sent when a secondary invocation wakes up the active TUI window.
@@ -136,6 +147,17 @@ type Model struct {
 	previewErr  error
 	statusMsg   string
 	statusIsErr bool
+
+	previewZoom         bool
+	imageProtocol       imageProtocol
+	imageOverlayWriter  io.Writer
+	imageOverlayActive  bool
+	imagePreviewEnabled bool
+	imagePreviewCache   map[string]string
+	imagePreviewKey     string
+	imagePreviewLoading bool
+	imagePreviewText    string
+	imagePreviewErr     error
 }
 
 // NewModel initializes the TUI model without persistent history storage.
@@ -203,8 +225,12 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		editArea:        ea,
 		savePathInput:   sp,
 		shortcutInput:   newShortcutInput(),
-		width:           100,
-		height:          28,
+		width:               100,
+		height:              28,
+		imageProtocol:       detectImageProtocol(),
+		imageOverlayWriter:  os.Stdout,
+		imagePreviewEnabled: true,
+		imagePreviewCache:   make(map[string]string),
 	}
 	m.recomputePreview()
 	return m
@@ -374,7 +400,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 
 	case clipboardLoadedMsg:
 		if msg.err != nil {
@@ -415,7 +441,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.historyCursor >= len(m.history) {
 			m.historyCursor = max(0, len(m.history)-1)
 		}
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 
 	case watchStartedMsg:
 		return m, waitWatchCmd(msg.ch)
@@ -454,6 +480,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusIsErr = true
 		} else {
 			m.statusMsg = fmt.Sprintf("圖片已儲存至: %s", msg.path)
+			m.statusIsErr = false
+		}
+		return m, nil
+
+	case imagePreviewLoadedMsg:
+		if msg.err == nil && msg.key != "" {
+			if m.imagePreviewCache == nil {
+				m.imagePreviewCache = make(map[string]string)
+			}
+			if len(m.imagePreviewCache) >= 32 {
+				clear(m.imagePreviewCache)
+			}
+			m.imagePreviewCache[msg.key] = msg.rendered
+		}
+		if msg.key == m.imagePreviewKey {
+			m.imagePreviewLoading = false
+			m.imagePreviewText = msg.rendered
+			m.imagePreviewErr = msg.err
+			if msg.err == nil && m.imageProtocol.isNativeOverlay() && m.shouldShowNativeOverlay() {
+				m.imageOverlayActive = true
+				return m, m.flushImageOverlayCmd(msg.rendered)
+			}
+		}
+		return m, nil
+
+	case externalOpenResultMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("外部開啟失敗: %v", msg.err)
+			m.statusIsErr = true
+		} else {
+			m.statusMsg = "已以系統預設檢視器開啟圖片"
 			m.statusIsErr = false
 		}
 		return m, nil
@@ -590,20 +647,27 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, tea.Batch(m.clearImageOverlayCmd(), tea.Quit)
 	case "esc":
 		if m.showHelp {
 			m.showHelp = false
-			return m, nil
+			return m, m.syncImagePreviewCmd()
+		}
+		if m.previewZoom {
+			m.previewZoom = false
+			return m, m.syncImagePreviewCmd()
 		}
 		if m.searchInput.Value() != "" {
 			m.searchInput.SetValue("")
 			return m, m.applyFilter()
 		}
-		return m, tea.Quit
+		return m, tea.Batch(m.clearImageOverlayCmd(), tea.Quit)
 	case "?":
 		m.showHelp = !m.showHelp
-		return m, nil
+		if m.showHelp {
+			return m, m.clearImageOverlayCmd()
+		}
+		return m, m.syncImagePreviewCmd()
 	case "tab":
 		if m.store == nil {
 			m.statusMsg = "目前未啟用歷史儲存"
@@ -611,7 +675,10 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.mode == modeHistory {
-			return m.switchHistoryToTransform(true)
+			m.previewZoom = false
+			nextModel, nextCmd := m.switchHistoryToTransform(true)
+			nm := nextModel.(Model)
+			return nm, tea.Batch(nm.clearImageOverlayCmd(), nextCmd)
 		}
 		m.mode = modeHistory
 		return m, m.loadHistoryCmd()
@@ -628,16 +695,16 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "up", "k":
 		m.moveCursor(-1)
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 	case "down", "j":
 		m.moveCursor(1)
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 	case "home", "g":
 		m.setCursorStart()
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 	case "end", "G":
 		m.setCursorEnd()
-		return m, nil
+		return m, m.syncImagePreviewCmd()
 	case "enter":
 		return m.applySelected(m.quitOnEnter)
 	case "y":
@@ -671,7 +738,61 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "w":
 		if m.mode == modeHistory {
-			return m.startSaveImage()
+			nextModel, nextCmd := m.startSaveImage()
+			nm := nextModel.(Model)
+			if nm.savingImage {
+				return nm, tea.Batch(nm.clearImageOverlayCmd(), nextCmd)
+			}
+			return nm, nextCmd
+		}
+	case "v":
+		if m.mode == modeHistory {
+			m.imagePreviewEnabled = !m.imagePreviewEnabled
+			if m.imagePreviewEnabled {
+				m.statusMsg = fmt.Sprintf("已開啟圖片視覺預覽 (%s)", m.imageProtocol.String())
+			} else {
+				m.statusMsg = "已切換為圖片純資訊檢視"
+			}
+			m.statusIsErr = false
+			return m, m.syncImagePreviewCmd()
+		}
+	case "m":
+		if m.mode == modeHistory {
+			clearCmd := m.clearImageOverlayCmd()
+			m.imageProtocol = m.imageProtocol.next()
+			m.imagePreviewEnabled = true
+			m.statusMsg = fmt.Sprintf("圖片預覽模式已切換為: %s", m.imageProtocol.String())
+			m.statusIsErr = false
+			syncCmd := m.syncImagePreviewCmd()
+			if clearCmd != nil {
+				return m, tea.Batch(clearCmd, syncCmd)
+			}
+			return m, syncCmd
+		}
+	case "z":
+		if m.mode == modeHistory {
+			m.previewZoom = !m.previewZoom
+			m.previewScroll = 0
+			if m.previewZoom {
+				m.statusMsg = "已開啟全螢幕預覽（按 z 或 Esc 還原）"
+			} else {
+				m.statusMsg = "已還原雙欄檢視"
+			}
+			m.statusIsErr = false
+			return m, m.syncImagePreviewCmd()
+		}
+	case "o":
+		if m.mode == modeHistory && len(m.history) > 0 && m.historyCursor < len(m.history) {
+			e := m.history[m.historyCursor]
+			if e.Format != clipboard.FormatImage || e.ImagePath == "" {
+				m.statusMsg = "請先選取圖片項目再使用外部檢視器開啟"
+				m.statusIsErr = true
+				return m, nil
+			}
+			path := e.ImagePath
+			return m, func() tea.Msg {
+				return externalOpenResultMsg{err: openFileExternally(path)}
+			}
 		}
 	case "pgdown", "ctrl+d":
 		m.previewScroll += 5
@@ -919,6 +1040,213 @@ func (m *Model) recomputePreview() {
 	m.previewErr = err
 }
 
+func (m Model) imagePreviewOriginAndDims() (row, col, cols, rows int) {
+	w := m.width
+	if w <= 0 {
+		w = 100
+	}
+	h := m.height
+	if h <= 0 {
+		h = 28
+	}
+	bodyHeight := max(10, h-4)
+
+	var rightW, rightH int
+	switch {
+	case m.previewZoom:
+		rightW = max(30, w-2)
+		rightH = bodyHeight
+		// 1-based col: left border (1) + left padding (1) + 1 = 3
+		col = 3
+		// 1-based row: header (1) + border (1) + title (1) + meta (1) + blank (1) + imgInfo (1) + blank (1) + 1 = 8
+		row = 8
+	case w >= 84:
+		leftW := max(30, w*38/100)
+		rightW = max(30, w-leftW-4)
+		rightH = bodyHeight
+		// left panel outer width (leftW + 2) + space (1) + right border (1) + right padding (1) + 1 = leftW + 6
+		col = leftW + 6
+		row = 8
+	default:
+		topH := max(6, bodyHeight/2)
+		rightW = max(20, w-2)
+		rightH = max(6, bodyHeight-topH-1)
+		col = 3
+		// header (1) + top panel outer height (topH + 2) + right header lines (5) + 1 = topH + 9
+		row = topH + 9
+	}
+
+	cols, rows = imagePreviewDims(rightW, rightH)
+	return row, col, cols, rows
+}
+
+func (m Model) currentImagePreviewDims() (int, int) {
+	_, _, cols, rows := m.imagePreviewOriginAndDims()
+	return cols, rows
+}
+
+func imagePreviewDims(panelW, panelH int) (int, int) {
+	cols := max(0, panelW-4)
+	rows := max(0, panelH-9)
+	return cols, rows
+}
+
+func isColorPreviewEnabled() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	if strings.EqualFold(os.Getenv("TERM"), "dumb") {
+		return false
+	}
+	return true
+}
+
+func (m Model) shouldShowNativeOverlay() bool {
+	return m.imagePreviewEnabled &&
+		m.mode == modeHistory &&
+		!m.showHelp &&
+		!m.showShortcut &&
+		!m.savingImage &&
+		!m.editing
+}
+
+func writeOverlayRectClear(seq *strings.Builder, row, col, cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	blank := strings.Repeat(" ", cols)
+	seq.WriteString("\x1b[0m")
+	for r := 0; r < rows; r++ {
+		fmt.Fprintf(seq, "\x1b[%d;%dH%s", row+r, col, blank)
+	}
+}
+
+func (m *Model) clearImageOverlayCmd() tea.Cmd {
+	if !m.imageOverlayActive {
+		return nil
+	}
+	m.imageOverlayActive = false
+	if !m.imageProtocol.isNativeOverlay() || m.imageOverlayWriter == nil {
+		return nil
+	}
+	w := m.imageOverlayWriter
+	isKitty := m.imageProtocol == protoKitty
+	row, col, cols, rows := m.imagePreviewOriginAndDims()
+
+	var seq strings.Builder
+	seq.WriteString("\x1b7")
+	if isKitty {
+		seq.WriteString(clearKittyGraphicsSequence())
+	} else {
+		writeOverlayRectClear(&seq, row, col, cols, rows)
+	}
+	seq.WriteString("\x1b8")
+	out := seq.String()
+	return func() tea.Msg {
+		_, _ = io.WriteString(w, out)
+		return nil
+	}
+}
+
+func (m Model) flushImageOverlayCmd(payload string) tea.Cmd {
+	if payload == "" || m.imageOverlayWriter == nil {
+		return nil
+	}
+	row, col, cols, rows := m.imagePreviewOriginAndDims()
+	w := m.imageOverlayWriter
+	isKitty := m.imageProtocol == protoKitty
+	return func() tea.Msg {
+		// Allow Bubble Tea's frame renderer to flush View() placeholders first.
+		time.Sleep(18 * time.Millisecond)
+		var seq strings.Builder
+		seq.WriteString("\x1b7")
+		if isKitty {
+			seq.WriteString(clearKittyGraphicsSequence())
+		} else {
+			writeOverlayRectClear(&seq, row, col, cols, rows)
+		}
+		fmt.Fprintf(&seq, "\x1b[%d;%dH", row, col)
+		seq.WriteString(payload)
+		seq.WriteString("\x1b8")
+		_, _ = io.WriteString(w, seq.String())
+		return nil
+	}
+}
+
+func (m *Model) syncImagePreviewCmd() tea.Cmd {
+	if !m.shouldShowNativeOverlay() || len(m.history) == 0 || m.historyCursor >= len(m.history) {
+		m.imagePreviewKey = ""
+		m.imagePreviewLoading = false
+		m.imagePreviewText = ""
+		m.imagePreviewErr = nil
+		return m.clearImageOverlayCmd()
+	}
+	e := m.history[m.historyCursor]
+	if e.Format != clipboard.FormatImage || e.ImagePath == "" {
+		m.imagePreviewKey = ""
+		m.imagePreviewLoading = false
+		m.imagePreviewText = ""
+		m.imagePreviewErr = nil
+		return m.clearImageOverlayCmd()
+	}
+	cols, rows := m.currentImagePreviewDims()
+	if cols < minImagePreviewCols || rows < minImagePreviewRows {
+		m.imagePreviewKey = ""
+		m.imagePreviewLoading = false
+		m.imagePreviewText = ""
+		m.imagePreviewErr = nil
+		return m.clearImageOverlayCmd()
+	}
+
+	proto := m.imageProtocol
+	colorEnabled := proto != protoASCII && isColorPreviewEnabled()
+	key := fmt.Sprintf("%s|%s|%dx%d|%t", e.ImagePath, proto.String(), cols, rows, colorEnabled)
+
+	if m.imagePreviewCache != nil {
+		if cached, ok := m.imagePreviewCache[key]; ok {
+			m.imagePreviewKey = key
+			m.imagePreviewLoading = false
+			m.imagePreviewText = cached
+			m.imagePreviewErr = nil
+			if proto.isNativeOverlay() {
+				m.imageOverlayActive = true
+				return m.flushImageOverlayCmd(cached)
+			}
+			return m.clearImageOverlayCmd()
+		}
+	}
+
+	if m.imagePreviewLoading && m.imagePreviewKey == key {
+		return nil
+	}
+
+	clearCmd := m.clearImageOverlayCmd()
+	m.imagePreviewKey = key
+	m.imagePreviewLoading = true
+	m.imagePreviewText = ""
+	m.imagePreviewErr = nil
+
+	path := e.ImagePath
+	loadCmd := func() tea.Msg {
+		var rendered string
+		var err error
+		if proto.isNativeOverlay() {
+			rendered, err = renderNativeImageOverlayFromFile(path, proto, cols, rows)
+		} else {
+			rendered, err = renderImagePreviewFromFile(path, cols, rows, colorEnabled)
+		}
+		return imagePreviewLoadedMsg{
+			key:      key,
+			rendered: rendered,
+			err:      err,
+		}
+	}
+	if clearCmd != nil {
+		return tea.Batch(clearCmd, loadCmd)
+	}
+	return loadCmd
+}
+
 func (m Model) View() string {
 	if m.width <= 0 {
 		m.width = 100
@@ -936,6 +1264,8 @@ func (m Model) View() string {
 		body = m.renderHelpPanel(m.width-2, bodyHeight)
 	} else if m.showShortcut {
 		body = m.renderShortcutPanel(m.width-2, bodyHeight)
+	} else if m.previewZoom && m.mode == modeHistory {
+		body = m.renderRightPanel(m.width-2, bodyHeight)
 	} else if m.width >= 84 {
 		leftW := max(30, m.width*38/100)
 		rightW := max(30, m.width-leftW-4)
@@ -1178,9 +1508,47 @@ func (m Model) renderHistoryPreview(width, height int) string {
 	b.WriteString("\n\n")
 
 	if e.Format == clipboard.FormatImage {
-		b.WriteString(fmt.Sprintf("圖片尺寸: %dx%d\n檔案大小: %d bytes\n快取路徑: %s\n\n%s",
-			e.ImageWidth, e.ImageHeight, e.ByteSize, e.ImagePath,
-			mutedStyle.Render("提示：按 w 可將此圖片另存為檔案")))
+		imgInfo := fmt.Sprintf("尺寸: %dx%d | 大小: %d bytes | 模式: %s", e.ImageWidth, e.ImageHeight, e.ByteSize, m.imageProtocol.String())
+		b.WriteString(imgInfo)
+		b.WriteString("\n")
+
+		cols, rows := imagePreviewDims(width, height)
+		hintLine := "提示：z 全螢幕 • m 切換模式 • o 外部開啟 • v 資訊 • w 另存"
+		switch {
+		case !m.imagePreviewEnabled:
+			b.WriteString(fmt.Sprintf("快取路徑: %s\n\n%s",
+				e.ImagePath,
+				mutedStyle.Render("提示：v 開啟視覺預覽 • z 全螢幕 • o 外部開啟 • w 另存")))
+		case cols < minImagePreviewCols || rows < minImagePreviewRows:
+			b.WriteString(fmt.Sprintf("快取路徑: %s\n\n%s",
+				e.ImagePath,
+				mutedStyle.Render("（空間不足以顯示預覽 • 按 z 全螢幕或 o 外部開啟）")))
+		case m.imagePreviewLoading:
+			b.WriteString("\n")
+			b.WriteString(mutedStyle.Render("(正在產生圖片預覽...)"))
+			b.WriteString("\n\n")
+			b.WriteString(mutedStyle.Render(hintLine))
+		case m.imagePreviewErr != nil:
+			b.WriteString(fmt.Sprintf("快取路徑: %s\n", e.ImagePath))
+			b.WriteString(statusWarnStyle.Render(fmt.Sprintf("預覽載入失敗: %v", m.imagePreviewErr)))
+			b.WriteString("\n\n")
+			b.WriteString(mutedStyle.Render(hintLine))
+		case m.imagePreviewText != "":
+			b.WriteString("\n")
+			if m.imageProtocol.isNativeOverlay() {
+				if rows > 1 {
+					b.WriteString(strings.Repeat("\n", rows-1))
+				}
+			} else {
+				b.WriteString(m.imagePreviewText)
+			}
+			b.WriteString("\n\n")
+			b.WriteString(mutedStyle.Render(hintLine))
+		default:
+			b.WriteString(fmt.Sprintf("快取路徑: %s\n\n%s",
+				e.ImagePath,
+				mutedStyle.Render(hintLine)))
+		}
 	} else {
 		b.WriteString(truncatePreviewWithScroll(e.Content, max(20, width-4), max(4, height-6), m.previewScroll))
 	}
@@ -1202,6 +1570,10 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  1..9        (剪貼簿) 快速複製對應編號項目",
 		"  f           (剪貼簿) 循環切換篩選 (全部/釘選/文字/圖片)",
 		"  w           (剪貼簿) 將選中圖片另存為檔案 (.png/.jpg)",
+		"  v           (剪貼簿) 切換圖片視覺預覽 / 純資訊檢視",
+		"  m           (剪貼簿) 循環切換圖片渲染模式 (sixel/iterm2/kitty/halfblock/ascii)",
+		"  z           (剪貼簿) 切換全螢幕放大預覽",
+		"  o           (剪貼簿) 以系統預設圖片檢視器開啟原圖",
 		"  PgUp/PgDn   捲動右側預覽內容",
 		"  t           (剪貼簿) 僅文字項目載入編輯／轉換",
 		"  p           (剪貼簿) 釘選 / 取消釘選",
