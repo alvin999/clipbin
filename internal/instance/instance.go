@@ -151,11 +151,13 @@ func (g *Guard) handleConn(conn net.Conn, win WindowInfo, onFocus func()) {
 		return
 	}
 
-	_ = FocusWindow(os.Getpid(), win)
 	if onFocus != nil {
 		onFocus()
 	}
 	_, _ = conn.Write([]byte("OK\n"))
+	go func() {
+		_ = FocusWindow(os.Getpid(), win)
+	}()
 }
 
 func trySendFocus(info LockInfo) bool {
