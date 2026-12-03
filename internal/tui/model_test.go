@@ -16,6 +16,7 @@ import (
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestModelLoadsClipboardAndAppliesTransform(t *testing.T) {
@@ -483,5 +484,123 @@ func TestModelSettingsModalSavesConfig(t *testing.T) {
 	}
 	if loaded.DefaultMode != "transform" || !loaded.QuitOnEnter {
 		t.Fatalf("unexpected saved config: %+v", loaded)
+	}
+}
+
+func TestViewDoesNotOverflowHeightWithCJKHistory(t *testing.T) {
+	p := clipboard.NewMemoryProvider()
+	m := NewModel(context.Background(), p, transform.NewDefaultRegistry())
+	m.mode = modeHistory
+
+	longCJK := "生產方式、出生週數、懷孕週數、當日檢查及時間、洗腎時間、大林床頭卡 API 已完成"
+	m.history = make([]storage.Entry, 25)
+	for i := range m.history {
+		m.history[i] = storage.Entry{
+			ID:      string(rune('a' + i)),
+			Format:  clipboard.FormatText,
+			Content: longCJK + "\n" + longCJK,
+		}
+	}
+
+	for _, h := range []int{16, 20, 24, 28, 32, 40} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: h})
+		model := updated.(Model)
+		view := model.View()
+		lines := strings.Split(view, "\n")
+		if len(lines) > h {
+			t.Fatalf("height=%d: View() produced %d lines, exceeding terminal height", h, len(lines))
+		}
+		if !strings.Contains(lines[0], "clipbin") {
+			t.Fatalf("height=%d: expected header on first line, got %q", h, lines[0])
+		}
+		for idx, line := range lines {
+			if w := lipgloss.Width(line); w > 100 {
+				t.Fatalf("height=%d line %d width=%d exceeds terminal width 100", h, idx, w)
+			}
+		}
+	}
+}
+
+func TestHelpModalScrollAndClose(t *testing.T) {
+	p := clipboard.NewMemoryProvider()
+	m := NewModel(context.Background(), p, transform.NewDefaultRegistry())
+
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+	model := updated.(Model)
+
+	// Open help modal with '?'
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	model = updated.(Model)
+	if !model.showHelp {
+		t.Fatal("expected showHelp to be true after pressing '?'")
+	}
+	if model.helpScroll != 0 {
+		t.Fatalf("expected initial helpScroll=0, got %d", model.helpScroll)
+	}
+
+	viewTop := model.View()
+	if lines := strings.Split(viewTop, "\n"); len(lines) > 16 {
+		t.Fatalf("help View() produced %d lines, exceeding terminal height 16", len(lines))
+	}
+	if !strings.Contains(viewTop, "在「剪貼簿」與「編輯／轉換」間切換") {
+		t.Fatalf("expected first help item visible at top, got:\n%s", viewTop)
+	}
+	if strings.Contains(viewTop, "q / Esc     退出") {
+		t.Fatalf("expected last help item not visible at top in 16-row terminal, got:\n%s", viewTop)
+	}
+
+	// Scroll down with down / j; background cursor must remain unchanged.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(Model)
+	if model.helpScroll != 1 {
+		t.Fatalf("expected helpScroll=1 after KeyDown, got %d", model.helpScroll)
+	}
+	if model.cursor != 0 {
+		t.Fatalf("expected background cursor to stay 0 while help is open, got %d", model.cursor)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	model = updated.(Model)
+	if model.helpScroll != 2 {
+		t.Fatalf("expected helpScroll=2 after 'j', got %d", model.helpScroll)
+	}
+
+	// Scroll up with up / k.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	model = updated.(Model)
+	if model.helpScroll != 1 {
+		t.Fatalf("expected helpScroll=1 after KeyUp, got %d", model.helpScroll)
+	}
+
+	// Jump to bottom with End -> last item should now be visible.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	model = updated.(Model)
+	if model.helpScroll == 0 {
+		t.Fatal("expected helpScroll > 0 after KeyEnd")
+	}
+	viewBottom := model.View()
+	if !strings.Contains(viewBottom, "q / Esc     退出") {
+		t.Fatalf("expected last help item visible at bottom, got:\n%s", viewBottom)
+	}
+
+	// PageUp moves up, Home returns to top.
+	prevScroll := model.helpScroll
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	model = updated.(Model)
+	if model.helpScroll >= prevScroll {
+		t.Fatalf("expected helpScroll < %d after KeyPgUp, got %d", prevScroll, model.helpScroll)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyHome})
+	model = updated.(Model)
+	if model.helpScroll != 0 {
+		t.Fatalf("expected helpScroll=0 after KeyHome, got %d", model.helpScroll)
+	}
+
+	// Esc closes help modal.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = updated.(Model)
+	if model.showHelp {
+		t.Fatal("expected showHelp=false after KeyEsc")
 	}
 }

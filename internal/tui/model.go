@@ -132,6 +132,7 @@ type Model struct {
 	saveSrcPath   string
 	previewScroll int
 	showHelp      bool
+	helpScroll    int
 
 	showShortcut     bool
 	shortcutStep     int
@@ -590,6 +591,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showShortcut {
 			return m.handleShortcutKey(msg)
 		}
+		if m.showHelp {
+			return m.handleHelpKey(msg)
+		}
 		if m.savingImage {
 			return m.handleSaveImageKey(msg)
 		}
@@ -674,6 +678,35 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, filterCmd)
 }
 
+func (m Model) handleHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	items := helpItems()
+	visible := helpViewportRows(m.helpBodyHeight(), len(items))
+	maxScroll := max(0, len(items)-visible)
+	pageStep := max(1, visible-1)
+
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return m, tea.Batch(m.clearImageOverlayCmd(), tea.Quit)
+	case "esc", "?":
+		m.showHelp = false
+		m.helpScroll = 0
+		return m, m.syncImagePreviewCmd()
+	case "up", "k":
+		m.helpScroll = max(0, m.helpScroll-1)
+	case "down", "j":
+		m.helpScroll = min(maxScroll, m.helpScroll+1)
+	case "pgup", "ctrl+u":
+		m.helpScroll = max(0, m.helpScroll-pageStep)
+	case "pgdown", "ctrl+d":
+		m.helpScroll = min(maxScroll, m.helpScroll+pageStep)
+	case "home", "g":
+		m.helpScroll = 0
+	case "end", "G":
+		m.helpScroll = maxScroll
+	}
+	return m, nil
+}
+
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "q":
@@ -695,6 +728,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.showHelp = !m.showHelp
 		if m.showHelp {
+			m.helpScroll = 0
 			return m, m.clearImageOverlayCmd()
 		}
 		return m, m.syncImagePreviewCmd()
@@ -1289,9 +1323,9 @@ func (m Model) View() string {
 		m.height = 28
 	}
 
-	header := m.renderHeader()
-	footer := m.renderFooter()
-	bodyHeight := max(10, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
+	header := lipgloss.NewStyle().MaxWidth(max(1, m.width-1)).Render(m.renderHeader())
+	footer := lipgloss.NewStyle().MaxWidth(max(1, m.width-1)).Render(m.renderFooter())
+	bodyHeight := max(4, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
 
 	var body string
 	if m.showHelp {
@@ -1304,7 +1338,7 @@ func (m Model) View() string {
 		body = m.renderRightPanel(m.width-2, bodyHeight)
 	} else if m.width >= 84 {
 		leftW := max(30, m.width*38/100)
-		rightW := max(30, m.width-leftW-4)
+		rightW := max(30, m.width-leftW-5)
 		left := m.renderLeftPanel(leftW, bodyHeight)
 		right := m.renderRightPanel(rightW, bodyHeight)
 		body = lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
@@ -1373,15 +1407,18 @@ func (m Model) renderTransformerList(width, height int) string {
 	b.WriteString(sectionTitleStyle.Render("轉換器清單"))
 	b.WriteByte('\n')
 
+	headerLines := 1
 	if m.searching {
 		b.WriteString(m.searchInput.View())
 		b.WriteByte('\n')
+		headerLines++
 	} else if q := m.searchInput.Value(); q != "" {
 		b.WriteString(mutedStyle.Render("篩選: " + q + " (按 Esc 清除)"))
 		b.WriteByte('\n')
+		headerLines++
 	}
 
-	maxItems := max(3, height-4)
+	maxItems := max(1, height-headerLines-2)
 	start := 0
 	if m.cursor >= maxItems {
 		start = m.cursor - maxItems + 1
@@ -1393,13 +1430,13 @@ func (m Model) renderTransformerList(width, height int) string {
 	} else {
 		for i := start; i < end; i++ {
 			t := m.transformers[i]
-			line := fmt.Sprintf("  %s", t.Name())
 			if i == m.cursor {
-				line = selectedItemStyle.Width(max(10, width-4)).Render("> " + t.Name())
+				line := truncateByWidth("> "+t.Name(), max(8, width-4))
+				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(line))
 			} else {
-				line = normalItemStyle.Render(line)
+				line := truncateByWidth("  "+t.Name(), max(8, width-4))
+				b.WriteString(normalItemStyle.Render(line))
 			}
-			b.WriteString(line)
 			if i < end-1 {
 				b.WriteByte('\n')
 			}
@@ -1410,7 +1447,7 @@ func (m Model) renderTransformerList(width, height int) string {
 	if m.searching {
 		style = focusedPanelStyle.BorderForeground(colorAccent)
 	}
-	return style.Width(width).Height(height).Render(b.String())
+	return style.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 }
 
 func (m Model) renderHistoryList(width, height int) string {
@@ -1422,15 +1459,18 @@ func (m Model) renderHistoryList(width, height int) string {
 	b.WriteString(sectionTitleStyle.Render(title))
 	b.WriteByte('\n')
 
+	headerLines := 1
 	if m.searching {
 		b.WriteString(m.searchInput.View())
 		b.WriteByte('\n')
+		headerLines++
 	} else if q := m.searchInput.Value(); q != "" {
 		b.WriteString(mutedStyle.Render("篩選: " + q + " (按 Esc 清除)"))
 		b.WriteByte('\n')
+		headerLines++
 	}
 
-	maxItems := max(3, height-4)
+	maxItems := max(1, height-headerLines-2)
 	start := 0
 	if m.historyCursor >= maxItems {
 		start = m.historyCursor - maxItems + 1
@@ -1453,9 +1493,10 @@ func (m Model) renderHistoryList(width, height int) string {
 				marker = "●"
 			}
 			prefix := idxPrefix + marker
-			label := oneLineSummary(e.Content, max(12, width-9))
+			labelMaxW := max(8, width-4-lipgloss.Width(prefix))
+			label := oneLineSummary(e.Content, labelMaxW)
 			if e.Format == clipboard.FormatImage {
-				label = fmt.Sprintf("[圖片 %dx%d]", e.ImageWidth, e.ImageHeight)
+				label = truncateByWidth(fmt.Sprintf("[圖片 %dx%d]", e.ImageWidth, e.ImageHeight), labelMaxW)
 			}
 			if i == m.historyCursor {
 				b.WriteString(selectedItemStyle.Width(max(10, width-4)).Render(prefix + label))
@@ -1472,7 +1513,7 @@ func (m Model) renderHistoryList(width, height int) string {
 	if m.searching {
 		style = focusedPanelStyle.BorderForeground(colorAccent)
 	}
-	return style.Width(width).Height(height).Render(b.String())
+	return style.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 }
 
 func (m Model) renderPreviewPanel(width, height int) string {
@@ -1483,7 +1524,7 @@ func (m Model) renderPreviewPanel(width, height int) string {
 		b.WriteString("  " + mutedStyle.Render("Ctrl+S 儲存並複製 • Esc 取消"))
 		b.WriteString("\n\n")
 		b.WriteString(m.editArea.View())
-		return focusedPanelStyle.Width(width).Height(height).Render(b.String())
+		return focusedPanelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 	}
 
 	var desc string
@@ -1514,7 +1555,7 @@ func (m Model) renderPreviewPanel(width, height int) string {
 		b.WriteString(truncatePreviewWithScroll(m.previewText, max(20, width-4), max(3, height/2-2), m.previewScroll))
 	}
 
-	return panelStyle.Width(width).Height(height).Render(b.String())
+	return panelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 }
 
 func (m Model) renderHistoryPreview(width, height int) string {
@@ -1529,12 +1570,12 @@ func (m Model) renderHistoryPreview(width, height int) string {
 		b.WriteString(m.savePathInput.View())
 		b.WriteString("\n\n")
 		b.WriteString(mutedStyle.Render("Enter 確認儲存 • Esc 取消"))
-		return focusedPanelStyle.Width(width).Height(height).Render(b.String())
+		return focusedPanelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 	}
 
 	if len(m.history) == 0 || m.historyCursor >= len(m.history) {
 		b.WriteString(mutedStyle.Render("(未選取任何項目)"))
-		return panelStyle.Width(width).Height(height).Render(b.String())
+		return panelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 	}
 
 	e := m.history[m.historyCursor]
@@ -1589,13 +1630,11 @@ func (m Model) renderHistoryPreview(width, height int) string {
 		b.WriteString(truncatePreviewWithScroll(e.Content, max(20, width-4), max(4, height-6), m.previewScroll))
 	}
 
-	return panelStyle.Width(width).Height(height).Render(b.String())
+	return panelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(b.String())
 }
 
-func (m Model) renderHelpPanel(width, height int) string {
-	help := strings.Join([]string{
-		sectionTitleStyle.Render("快捷鍵說明"),
-		"",
+func helpItems() []string {
+	return []string{
 		"  Tab         在「剪貼簿」與「編輯／轉換」間切換（帶入選中文字）",
 		"  ↑ / k       向上移動",
 		"  ↓ / j       向下移動",
@@ -1621,11 +1660,58 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  c           開啟偏好設定（儲存至 config.toml）",
 		"  ?           開啟 / 關閉說明",
 		"  q / Esc     退出",
-	}, "\n")
-	return focusedPanelStyle.Width(width).Height(height).Render(help)
+	}
+}
+
+func (m Model) helpBodyHeight() int {
+	h := m.height
+	if h <= 0 {
+		h = 28
+	}
+	w := m.width
+	if w <= 0 {
+		w = 100
+	}
+	header := lipgloss.NewStyle().MaxWidth(max(1, w-1)).Render(m.renderHeader())
+	footer := lipgloss.NewStyle().MaxWidth(max(1, w-1)).Render(m.renderFooter())
+	return max(4, h-lipgloss.Height(header)-lipgloss.Height(footer)-2)
+}
+
+func helpViewportRows(panelHeight, totalItems int) int {
+	contentHeight := max(1, panelHeight-2)
+	if totalItems <= contentHeight || contentHeight < 2 {
+		return contentHeight
+	}
+	return contentHeight - 1
+}
+
+func (m Model) renderHelpPanel(width, height int) string {
+	items := helpItems()
+	contentWidth := max(1, width-4)
+	visibleRows := helpViewportRows(height, len(items))
+	maxScroll := max(0, len(items)-visibleRows)
+	offset := min(max(m.helpScroll, 0), maxScroll)
+	end := min(len(items), offset+visibleRows)
+
+	lines := make([]string, 0, visibleRows+3)
+	lines = append(lines, sectionTitleStyle.Render("快捷鍵說明"), "")
+	for _, item := range items[offset:end] {
+		lines = append(lines, truncateByWidth(item, contentWidth))
+	}
+	if len(items) > visibleRows {
+		lines = append(lines, mutedStyle.Render(truncateByWidth(
+			fmt.Sprintf("… 第 %d–%d / %d 行（↑/↓ 捲動，PgUp/PgDn 翻頁）", offset+1, end, len(items)),
+			contentWidth,
+		)))
+	}
+
+	return focusedPanelStyle.Width(width).Height(height).MaxHeight(height + 2).Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) renderFooter() string {
+	if m.showHelp {
+		return mutedStyle.Render("說明頁: ↑/↓ 或 j/k 上下移動 • PgUp/PgDn 翻頁 • Home/End 頂/底 • Esc/? 關閉 • q 退出")
+	}
 	if m.showSettings {
 		return mutedStyle.Render("偏好設定: ↑/↓ 選擇 • ←/→ 或 Enter 修改 • Ctrl+S 儲存 • Esc 關閉")
 	}
@@ -1647,6 +1733,33 @@ func (m Model) renderFooter() string {
 	return mutedStyle.Render("Tab 回剪貼簿 • e 自由編輯 • Space 串接結果 • Enter 套用 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }
 
+// truncateByWidth truncates s to fit within maxWidth terminal columns.
+func truncateByWidth(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	const ellipsis = "…"
+	ellipsisWidth := lipgloss.Width(ellipsis)
+	if maxWidth <= ellipsisWidth {
+		return ellipsis
+	}
+	limit := maxWidth - ellipsisWidth
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String() + ellipsis
+}
+
 func oneLineSummary(s string, maxWidth int) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
@@ -1654,11 +1767,7 @@ func oneLineSummary(s string, maxWidth int) string {
 	if s == "" {
 		return "(空字串)"
 	}
-	runes := []rune(s)
-	if len(runes) > maxWidth {
-		return string(runes[:max(1, maxWidth-1)]) + "…"
-	}
-	return s
+	return truncateByWidth(s, maxWidth)
 }
 
 func truncatePreview(s string, maxWidth, maxLines int) string {
@@ -1685,10 +1794,7 @@ func truncatePreviewWithScroll(s string, maxWidth, maxLines, scrollOffset int) s
 		truncatedLines = true
 	}
 	for i, line := range lines {
-		runes := []rune(line)
-		if len(runes) > maxWidth {
-			lines[i] = string(runes[:max(1, maxWidth-1)]) + "…"
-		}
+		lines[i] = truncateByWidth(line, maxWidth)
 	}
 	if scrollOffset > 0 {
 		lines = append([]string{mutedStyle.Render(fmt.Sprintf("… (已向下捲動 %d 行)", scrollOffset))}, lines...)
