@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -67,6 +68,27 @@ func Load(path string) (Config, error) {
 		cfg.MaxHistoryItems = 200
 	}
 	return cfg, nil
+}
+
+// Save writes cfg as TOML to path, creating parent directories if needed.
+func Save(path string, cfg Config) error {
+	if cfg.MaxHistoryItems <= 0 {
+		cfg.MaxHistoryItems = 200
+	}
+	if cfg.HistoryTTLDays < 0 {
+		cfg.HistoryTTLDays = 0
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create config dir for %q: %w", path, err)
+	}
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+		return fmt.Errorf("encode config %q: %w", path, err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("write config %q: %w", path, err)
+	}
+	return nil
 }
 
 // ApplyToRegistry registers any valid custom regex transformers from cfg into reg.

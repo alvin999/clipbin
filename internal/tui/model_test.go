@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/config"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	tea "github.com/charmbracelet/bubbletea"
@@ -428,5 +429,59 @@ func TestModelExternalFocusReloadsClipboard(t *testing.T) {
 	model = updated.(Model)
 	if model.original != "updated-999" {
 		t.Fatalf("expected clipboard reloaded to updated-999, got %q", model.original)
+	}
+}
+
+func TestModelSettingsModalSavesConfig(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	cfgPath := filepath.Join(t.TempDir(), "clipbin", "config.toml")
+
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), nil, Options{
+		Config:     config.Default(),
+		ConfigPath: cfgPath,
+	})
+
+	// Open settings modal with 'c'
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	model := updated.(Model)
+	if !model.showSettings {
+		t.Fatal("expected showSettings=true after pressing c")
+	}
+
+	// Toggle default_mode from history -> transform
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRight})
+	model = updated.(Model)
+	if model.settingsDraft.DefaultMode != "transform" {
+		t.Fatalf("expected DefaultMode=transform, got %q", model.settingsDraft.DefaultMode)
+	}
+
+	// Move down twice to quit_on_enter and toggle it to true
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+	if !model.settingsDraft.QuitOnEnter {
+		t.Fatal("expected QuitOnEnter=true after toggling")
+	}
+
+	// Save with Ctrl+S
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	model = updated.(Model)
+	if model.showSettings {
+		t.Fatal("expected settings modal to close after Ctrl+S")
+	}
+	if !model.quitOnEnter {
+		t.Fatal("expected model.quitOnEnter updated to true")
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load failed: %v", err)
+	}
+	if loaded.DefaultMode != "transform" || !loaded.QuitOnEnter {
+		t.Fatalf("unexpected saved config: %+v", loaded)
 	}
 }

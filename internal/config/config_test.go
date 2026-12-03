@@ -58,3 +58,42 @@ replacement = ""
 		t.Fatalf("unexpected custom transform output: %q (err=%v)", got, err)
 	}
 }
+
+func TestSaveAndLoadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.toml")
+	want := Config{
+		MaxHistoryItems:    350,
+		HistoryTTLDays:     15,
+		DefaultMode:        "transform",
+		DefaultTransformer: "trim",
+		QuitOnEnter:        true,
+		IgnoreKeywords:     []string{"PASSWORD", "TOKEN"},
+		CustomTransformers: []CustomTransformer{
+			{
+				ID:          "strip-space",
+				Name:        "去空白",
+				Description: "移除空白",
+				Pattern:     "\\s+",
+				Replacement: "",
+			},
+		},
+	}
+
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after Save failed: %v", err)
+	}
+	if got.MaxHistoryItems != want.MaxHistoryItems ||
+		got.HistoryTTLDays != want.HistoryTTLDays ||
+		got.DefaultMode != want.DefaultMode ||
+		got.DefaultTransformer != want.DefaultTransformer ||
+		got.QuitOnEnter != want.QuitOnEnter ||
+		len(got.IgnoreKeywords) != len(want.IgnoreKeywords) ||
+		len(got.CustomTransformers) != len(want.CustomTransformers) {
+		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", got, want)
+	}
+}

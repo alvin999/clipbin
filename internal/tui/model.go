@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alvin999/clipbin/internal/clipboard"
+	"github.com/alvin999/clipbin/internal/config"
 	"github.com/alvin999/clipbin/internal/shortcut"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
@@ -101,6 +102,8 @@ type Options struct {
 	DefaultMode        string
 	DefaultTransformer string
 	ImageCacheDir      string
+	Config             config.Config
+	ConfigPath         string
 }
 
 // Model represents the main interactive Bubble Tea state for clipbin.
@@ -112,6 +115,8 @@ type Model struct {
 	transformers []transform.Transformer
 	history      []storage.Entry
 
+	config          config.Config
+	configPath      string
 	quitOnEnter     bool
 	maxHistoryItems int
 	imageCacheDir   string
@@ -135,6 +140,13 @@ type Model struct {
 	shortcutExisting []string
 	shortcutHint     string
 	shortcutErr      error
+
+	showSettings    bool
+	settingsCursor  int
+	settingsEditing bool
+	settingsInput   textinput.Model
+	settingsDraft   config.Config
+	settingsErr     error
 
 	cursor        int
 	historyCursor int
@@ -210,12 +222,26 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		initialMode = modeHistory
 	}
 
+	cfg := opts.Config
+	if cfg.MaxHistoryItems <= 0 {
+		cfg.MaxHistoryItems = opts.MaxHistoryItems
+	}
+	if cfg.DefaultMode == "" {
+		cfg.DefaultMode = opts.DefaultMode
+	}
+	if cfg.DefaultTransformer == "" {
+		cfg.DefaultTransformer = opts.DefaultTransformer
+	}
+	cfg.QuitOnEnter = opts.QuitOnEnter
+
 	m := Model{
 		ctx:             ctx,
 		provider:        provider,
 		registry:        registry,
 		store:           store,
 		transformers:    transformers,
+		config:          cfg,
+		configPath:      opts.ConfigPath,
 		quitOnEnter:     opts.QuitOnEnter,
 		maxHistoryItems: opts.MaxHistoryItems,
 		imageCacheDir:   opts.ImageCacheDir,
@@ -225,6 +251,7 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		editArea:        ea,
 		savePathInput:   sp,
 		shortcutInput:   newShortcutInput(),
+		settingsInput:   newSettingsInput(),
 		width:               100,
 		height:              28,
 		imageProtocol:       detectImageProtocol(),
@@ -557,6 +584,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.showSettings {
+			return m.handleSettingsKey(msg)
+		}
 		if m.showShortcut {
 			return m.handleShortcutKey(msg)
 		}
@@ -693,6 +723,9 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "s":
 		m.openShortcutModal()
 		return m, nil
+	case "c":
+		m.openSettingsModal()
+		return m, m.clearImageOverlayCmd()
 	case "up", "k":
 		m.moveCursor(-1)
 		return m, m.syncImagePreviewCmd()
@@ -1106,6 +1139,7 @@ func (m Model) shouldShowNativeOverlay() bool {
 		m.mode == modeHistory &&
 		!m.showHelp &&
 		!m.showShortcut &&
+		!m.showSettings &&
 		!m.savingImage &&
 		!m.editing
 }
@@ -1264,6 +1298,8 @@ func (m Model) View() string {
 		body = m.renderHelpPanel(m.width-2, bodyHeight)
 	} else if m.showShortcut {
 		body = m.renderShortcutPanel(m.width-2, bodyHeight)
+	} else if m.showSettings {
+		body = m.renderSettingsPanel(m.width-2, bodyHeight)
 	} else if m.previewZoom && m.mode == modeHistory {
 		body = m.renderRightPanel(m.width-2, bodyHeight)
 	} else if m.width >= 84 {
@@ -1582,6 +1618,7 @@ func (m Model) renderHelpPanel(width, height int) string {
 		"  Space       (編輯/轉換) 將預覽結果設為新編輯基準（串接轉換）",
 		"  r           重新讀取系統剪貼簿",
 		"  s           設定全域快速鍵（免背景常駐）",
+		"  c           開啟偏好設定（儲存至 config.toml）",
 		"  ?           開啟 / 關閉說明",
 		"  q / Esc     退出",
 	}, "\n")
@@ -1589,6 +1626,9 @@ func (m Model) renderHelpPanel(width, height int) string {
 }
 
 func (m Model) renderFooter() string {
+	if m.showSettings {
+		return mutedStyle.Render("偏好設定: ↑/↓ 選擇 • ←/→ 或 Enter 修改 • Ctrl+S 儲存 • Esc 關閉")
+	}
 	if m.showShortcut {
 		return mutedStyle.Render("快速鍵設定: ↑/↓ 選擇 • Enter 確認 • Esc 返回/關閉")
 	}
