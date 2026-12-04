@@ -39,21 +39,26 @@ func TestValidateRequest(t *testing.T) {
 		Action:        ActionTUI,
 		TransformerID: "ignored",
 		Key:           "v",
+		FocusMode:     true,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if req.Key != "V" || req.TransformerID != "" {
+	if req.Key != "V" || req.TransformerID != "" || !req.FocusMode {
 		t.Fatalf("unexpected normalized req: %+v", req)
 	}
 
-	_, err = ValidateRequest(Request{
+	applyReq, err := ValidateRequest(Request{
 		Action:        ActionApply,
 		TransformerID: "digits-only",
 		Key:           "d",
+		FocusMode:     true,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error for valid apply request: %v", err)
+	}
+	if applyReq.FocusMode {
+		t.Fatalf("expected FocusMode to be cleared for ActionApply, got %+v", applyReq)
 	}
 
 	_, err = ValidateRequest(Request{

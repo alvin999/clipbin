@@ -14,6 +14,11 @@ func SupportsAutoInstall() bool {
 	return false
 }
 
+// HasWindowsTerminal reports whether Windows Terminal (wt.exe) is available.
+func HasWindowsTerminal() bool {
+	return false
+}
+
 // Create returns platform-specific instructions to bind a global shortcut without background daemons.
 func Create(req Request) (Result, error) {
 	validReq, err := ValidateRequest(req)

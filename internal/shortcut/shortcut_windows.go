@@ -16,6 +16,12 @@ func SupportsAutoInstall() bool {
 	return true
 }
 
+// HasWindowsTerminal reports whether Windows Terminal (wt.exe) is available in PATH.
+func HasWindowsTerminal() bool {
+	_, err := exec.LookPath("wt.exe")
+	return err == nil
+}
+
 // DefaultDir returns the Start Menu folder used to store clipbin shortcuts.
 func DefaultDir() (string, error) {
 	appData := os.Getenv("APPDATA")
@@ -56,29 +62,54 @@ func Create(req Request) (Result, error) {
 	lnkPath := filepath.Join(dir, shortcutFileName(validReq))
 	hotkey := "Ctrl+Alt+" + validReq.Key
 
-	args := ""
-	windowStyle := 1
-	desc := "啟動 clipbin（可立秉）剪貼簿工具"
-	if validReq.Action == ActionApply {
-		args = "apply " + validReq.TransformerID
-		windowStyle = 7 // Minimized to avoid stealing focus during silent transform.
-		label := validReq.TransformerName
-		if label == "" {
-			label = validReq.TransformerID
+	wtPath := ""
+	if validReq.Action == ActionTUI && validReq.FocusMode {
+		var lookErr error
+		wtPath, lookErr = exec.LookPath("wt.exe")
+		if lookErr != nil {
+			return Result{}, fmt.Errorf("找不到 Windows Terminal (wt.exe)，請先安裝或改用標準模式")
 		}
-		desc = fmt.Sprintf("clipbin 快速轉換：%s", label)
 	}
 
-	script := buildCreateLnkScript(lnkPath, exePath, filepath.Dir(exePath), args, hotkey, desc, windowStyle)
+	targetPath, args, windowStyle, desc, modeLabel := resolveShortcutTarget(validReq, exePath, wtPath)
+
+	script := buildCreateLnkScript(lnkPath, targetPath, filepath.Dir(exePath), args, hotkey, desc, exePath, windowStyle)
 	if err := runPowerShell(script); err != nil {
 		return Result{}, fmt.Errorf("建立 Windows 捷徑失敗: %w", err)
 	}
 
 	return Result{
-		Message:      fmt.Sprintf("已設定全域快速鍵 %s（開始功能表捷徑）", hotkey),
+		Message:      fmt.Sprintf("已設定全域快速鍵 %s（%s）", hotkey, modeLabel),
 		Hotkey:       hotkey,
 		ShortcutPath: lnkPath,
 	}, nil
+}
+
+func resolveShortcutTarget(req Request, exePath, wtPath string) (targetPath, args string, windowStyle int, desc, modeLabel string) {
+	targetPath = exePath
+	windowStyle = 1
+	desc = "啟動 clipbin（可立秉）剪貼簿工具"
+	modeLabel = "開始功能表捷徑"
+
+	if req.Action == ActionApply {
+		args = "apply " + req.TransformerID
+		windowStyle = 7 // Minimized to avoid stealing focus during silent transform.
+		label := req.TransformerName
+		if label == "" {
+			label = req.TransformerID
+		}
+		desc = fmt.Sprintf("clipbin 快速轉換：%s", label)
+		return targetPath, args, windowStyle, desc, modeLabel
+	}
+
+	if req.FocusMode && wtPath != "" {
+		targetPath = wtPath
+		args = fmt.Sprintf(`--focus --window new --title "clipbin" "%s"`, exePath)
+		desc = "以 Windows Terminal 專注模式啟動 clipbin（可立秉）"
+		modeLabel = "Windows Terminal 專注模式"
+	}
+
+	return targetPath, args, windowStyle, desc, modeLabel
 }
 
 // RemoveAll deletes all clipbin shortcuts from the Start Menu folder.
@@ -134,7 +165,7 @@ func List() ([]string, error) {
 	return names, nil
 }
 
-func buildCreateLnkScript(lnkPath, targetPath, workDir, args, hotkey, desc string, windowStyle int) string {
+func buildCreateLnkScript(lnkPath, targetPath, workDir, args, hotkey, desc, iconPath string, windowStyle int) string {
 	return fmt.Sprintf(
 		"$ws = New-Object -ComObject WScript.Shell; "+
 			"$s = $ws.CreateShortcut('%s'); "+
@@ -143,6 +174,7 @@ func buildCreateLnkScript(lnkPath, targetPath, workDir, args, hotkey, desc strin
 			"$s.Arguments = '%s'; "+
 			"$s.Hotkey = '%s'; "+
 			"$s.Description = '%s'; "+
+			"$s.IconLocation = '%s,0'; "+
 			"$s.WindowStyle = %d; "+
 			"$s.Save()",
 		escapePS(lnkPath),
@@ -151,6 +183,7 @@ func buildCreateLnkScript(lnkPath, targetPath, workDir, args, hotkey, desc strin
 		escapePS(args),
 		escapePS(hotkey),
 		escapePS(desc),
+		escapePS(iconPath),
 		windowStyle,
 	)
 }

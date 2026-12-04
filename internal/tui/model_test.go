@@ -232,8 +232,12 @@ func TestShortcutModalNavigation(t *testing.T) {
 		t.Fatalf("expected shortcut modal open at step 0, got show=%v step=%d", model.showShortcut, model.shortcutStep)
 	}
 
-	// Move down to "apply selected transformer" and press Enter -> step 1.
+	// Move down once -> Windows Terminal focus mode, move down twice -> apply selected transformer, then press Enter -> step 1.
 	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if updated.(Model).shortcutOption != shortcutOptTUIFocus {
+		t.Fatalf("expected option focus mode (%d), got %d", shortcutOptTUIFocus, updated.(Model).shortcutOption)
+	}
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyDown})
 	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = updated.(Model)
 	if model.shortcutStep != 1 || model.shortcutOption != shortcutOptApply {

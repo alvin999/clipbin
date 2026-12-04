@@ -101,3 +101,28 @@ func TestRunSnipSubcommand(t *testing.T) {
 		t.Fatalf("expected clipboard '12345678', got %q (err=%v)", got, err)
 	}
 }
+
+func TestShouldFastFocus(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{}, true},
+		{[]string{"tui"}, true},
+		{[]string{"tui", "--mode", "snippets"}, true},
+		{[]string{"--mode", "history"}, true},
+		{[]string{"--mode"}, false},
+		{[]string{"--new"}, false},
+		{[]string{"tui", "--new"}, false},
+		{[]string{"clean"}, false},
+		{[]string{"apply", "digits-only"}, false},
+		{[]string{"help"}, false},
+	}
+
+	for _, tc := range cases {
+		if got := ShouldFastFocus(tc.args); got != tc.want {
+			t.Fatalf("ShouldFastFocus(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}

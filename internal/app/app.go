@@ -22,6 +22,27 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// ShouldFastFocus reports whether args represent a single-instance TUI launch
+// that can attempt an early focus wakeup before initializing clipboard or config.
+func ShouldFastFocus(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	switch args[0] {
+	case "--mode":
+		return len(args) >= 2 && args[1] != ""
+	case "tui":
+		for _, a := range args[1:] {
+			if a == "--new" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // Run dispatches CLI subcommands or launches the interactive TUI when no arguments are given.
 func Run(ctx context.Context, args []string, provider clipboard.Provider, out io.Writer) error {
 	if provider == nil {

@@ -12,6 +12,7 @@ import (
 
 const (
 	shortcutOptTUI = iota
+	shortcutOptTUIFocus
 	shortcutOptApply
 	shortcutOptRemove
 )
@@ -126,8 +127,9 @@ func (m Model) submitShortcut() (tea.Model, tea.Cmd) {
 	}
 
 	req := shortcut.Request{
-		Action: shortcut.ActionTUI,
-		Key:    key,
+		Action:    shortcut.ActionTUI,
+		Key:       key,
+		FocusMode: m.shortcutOption == shortcutOptTUIFocus,
 	}
 	if m.shortcutOption == shortcutOptApply {
 		tr, ok := m.selectedTransformerForShortcut()
@@ -160,17 +162,23 @@ func (m Model) renderShortcutPanel(width, height int) string {
 		return focusedPanelStyle.Width(width).Height(height).Render(strings.Join(lines, "\n"))
 	}
 
-	applyLabel := "直接執行目前選中轉換器（無介面瞬間轉換）"
+	applyLabel := "設定快速鍵：直接執行剪貼簿轉換（無介面瞬間轉換）"
 	if tr, ok := m.selectedTransformerForShortcut(); ok {
-		applyLabel = fmt.Sprintf("直接執行轉換器：%s (%s)", tr.Name(), tr.ID())
+		applyLabel = fmt.Sprintf("設定快速鍵：直接執行剪貼簿轉換（%s / %s）", tr.Name(), tr.ID())
 	}
 
 	if m.shortcutStep == 0 {
-		lines = append(lines, "請選擇要設定的動作（↑/↓ 移動，Enter 確認，Esc 取消）：")
+		lines = append(lines, "請選擇要設定的全域快速鍵動作（↑/↓ 移動，Enter 確認，Esc 取消）：")
 		lines = append(lines, "")
 
+		focusLabel := "設定快速鍵：喚起 clipbin 主介面（Windows Terminal 專注模式・無邊框）"
+		if !shortcut.HasWindowsTerminal() {
+			focusLabel += " [未偵測到 wt.exe]"
+		}
+
 		opts := []string{
-			"開啟 clipbin 互動式 TUI 視窗",
+			"設定快速鍵：喚起 clipbin 主介面（標準模式）",
+			focusLabel,
 			applyLabel,
 			"移除所有已建立的 clipbin 快速鍵捷徑",
 		}
@@ -187,10 +195,13 @@ func (m Model) renderShortcutPanel(width, height int) string {
 			lines = append(lines, mutedStyle.Render("目前已建立捷徑: "+strings.Join(m.shortcutExisting, ", ")))
 		}
 	} else {
-		actionDesc := "開啟 clipbin TUI"
-		if m.shortcutOption == shortcutOptApply {
+		actionDesc := "喚起 clipbin 主介面（標準模式）"
+		switch m.shortcutOption {
+		case shortcutOptTUIFocus:
+			actionDesc = "喚起 clipbin 主介面（Windows Terminal 專注模式）"
+		case shortcutOptApply:
 			if tr, ok := m.selectedTransformerForShortcut(); ok {
-				actionDesc = fmt.Sprintf("直接執行「%s」", tr.Name())
+				actionDesc = fmt.Sprintf("直接執行剪貼簿轉換「%s」", tr.Name())
 			}
 		}
 		lines = append(lines, fmt.Sprintf("綁定動作：%s", actionDesc))

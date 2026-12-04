@@ -49,6 +49,25 @@ func DefaultLockPath() (string, error) {
 	return filepath.Join(base, "clipbin", "tui.lock"), nil
 }
 
+// TryFocus attempts to notify an existing TUI instance to come to the foreground
+// without acquiring a lock or starting an IPC listener.
+func TryFocus(lockPath string) bool {
+	if lockPath == "" {
+		var err error
+		lockPath, err = DefaultLockPath()
+		if err != nil {
+			return false
+		}
+	}
+	if info, ok := readLockInfo(lockPath); ok {
+		if trySendFocus(info) {
+			_ = FocusWindow(info.PID, info.Window)
+			return true
+		}
+	}
+	return false
+}
+
 // TryFocusOrAcquire attempts to notify an existing TUI instance to come to the foreground.
 // If an active instance responds, it returns (nil, true, nil) so the caller can exit immediately.
 // Otherwise it acquires the lock, starts a local IPC listener, and invokes onFocus on future wakeups.
@@ -61,11 +80,8 @@ func TryFocusOrAcquire(lockPath string, onFocus func()) (*Guard, bool, error) {
 		}
 	}
 
-	if info, ok := readLockInfo(lockPath); ok {
-		if trySendFocus(info) {
-			_ = FocusWindow(info.PID, info.Window)
-			return nil, true, nil
-		}
+	if TryFocus(lockPath) {
+		return nil, true, nil
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

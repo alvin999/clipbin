@@ -23,6 +23,7 @@ type Request struct {
 	TransformerID   string
 	TransformerName string
 	Key             string // Single ASCII letter (A-Z) or digit (0-9).
+	FocusMode       bool   // Launch TUI via Windows Terminal Focus Mode (borderless, no tabs).
 }
 
 // Result describes the outcome of a shortcut operation.
@@ -70,6 +71,7 @@ func ValidateRequest(req Request) (Request, error) {
 			return req, ErrInvalidAction
 		}
 		req.TransformerID = id
+		req.FocusMode = false
 	default:
 		return req, ErrInvalidAction
 	}
