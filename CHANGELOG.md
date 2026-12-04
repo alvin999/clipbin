@@ -5,6 +5,36 @@ This file documents notable changes and new features for **clipbin**, following 
 
 ---
 
+## [v0.1.1] - 2026-12-03
+
+### ✨ 新增功能（繁體中文）
+- **常用片段群組（Snippets / 進階釘選分頁）**：
+  - 新增獨立「`2. 常用片段`」分頁（`Tab` 於剪貼簿、常用片段、編輯／轉換間循環切換），可於 `config.toml` 或偏好設定（`c`）將 `default_mode` 設為 `snippets`。
+  - 支援依群組分類管理高頻文字（如 Email、公司統編、地址、匯款資訊、罐頭回覆），以 `←` / `→`（或 `h` / `l`）切換群組，並以自動換行群組標籤列完整顯示各群組與筆數。
+  - 每個群組皆有獨立且穩定的 `1`–`9` 編號槽位，按 `1`–`9` 或 `Enter` 即可快速寫入系統剪貼簿。
+- **全分頁通用快速短碼觸發鍵（`:`）**：
+  - 於任意分頁按下 `:` 即可開啟底部短碼輸入列，輸入完整短碼或 ID（如 `ubn`、`mail`）並按 `Enter` 直接複製對應片段，無須切換分頁。
+- **TUI 內建常用片段與群組管理**：
+  - 常用片段頁支援 `a` 新增、`e` 編輯（支援多行內容與短碼/標籤）、`d` 刪除、`[` / `]` 上下調整 `1`–`9` 排序順位、`M` 管理群組（新增／重新命名／刪除）、`t` 送入編輯／轉換器，以及 `r` 重新載入。
+  - 剪貼簿歷史頁支援按 `S` 將選中文字項目一鍵另存為常用片段。
+- **獨立儲存與 CLI 指令擴充**：
+  - 常用片段獨立儲存於設定目錄下的 `snippets.toml`（與 `history.db`、`config.toml` 分離）。
+  - 新增 `clipbin --mode <history|snippets|transform>` 指定啟動分頁，以及 `clipbin snip <key>`（支援 `--stdout`）與 `clipbin snip list [group]` 子指令。
+
+### ✨ New Features (English)
+- **Snippets Tab (Grouped Quick-Access Pinboard)**:
+  - Added a dedicated `2. Snippets` tab (`Tab` cycles through History, Snippets, and Transform), configurable via `default_mode = "snippets"`.
+  - Organize frequently used text (Email, Tax ID, Address, Bank Info, Canned Replies) into groups with wrapped group tabs (`←` / `→` or `h` / `l` to switch) and stable per-group `1`–`9` quick-copy slots.
+- **Global Quick-Snippet Prompt (`:`)**:
+  - Press `:` from any tab to enter an exact snippet shortcut or ID and copy it to the clipboard on `Enter` without switching tabs.
+- **In-TUI Snippet & Group Management**:
+  - Added `a` (new), `e` (edit multiline content/shortcut/tags), `d` (delete), `[` / `]` (reorder `1`–`9` slots), `M` (manage groups), `t` (send to transformer), and `r` (reload) in Snippets mode, plus `S` in History mode to save text entries directly as snippets.
+- **Standalone Storage & CLI Subcommands**:
+  - Persists snippets in `snippets.toml` alongside `config.toml`, isolated from `history.db`.
+  - Added `clipbin --mode <history|snippets|transform>`, `clipbin snip <key>` (with `--stdout`), and `clipbin snip list [group]`.
+
+---
+
 ## [v0.1.0] - 2026-12-03
 
 ### 📥 下載與安裝 / Download & Installation

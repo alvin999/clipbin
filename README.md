@@ -1,6 +1,6 @@
 # 🥞 clipbin（可立秉）
 
-[![Version](https://img.shields.io/badge/Version-v0.1.0-orange.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.1.1-orange.svg)](./CHANGELOG.md)
 [![Go Version](https://img.shields.io/badge/Go-1.27.4%2B-blue?logo=go&logoColor=white)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)

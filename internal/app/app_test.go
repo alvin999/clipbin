@@ -79,3 +79,25 @@ func TestRunSaveSubcommand(t *testing.T) {
 		t.Fatalf("expected valid JPEG header, err=%v len=%d", err, len(data))
 	}
 }
+
+func TestRunSnipSubcommand(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+
+	var out bytes.Buffer
+	if err := Run(ctx, []string{"snip", "list"}, p, &out); err != nil {
+		t.Fatalf("Run snip list failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "ubn") {
+		t.Fatalf("expected default snippet 'ubn' in list output, got:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := Run(ctx, []string{"snip", "ubn"}, p, &out); err != nil {
+		t.Fatalf("Run snip ubn failed: %v", err)
+	}
+	got, err := p.ReadText(ctx)
+	if err != nil || got != "12345678" {
+		t.Fatalf("expected clipboard '12345678', got %q (err=%v)", got, err)
+	}
+}

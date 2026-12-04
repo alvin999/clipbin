@@ -13,6 +13,7 @@ import (
 	"github.com/alvin999/clipbin/internal/clipboard"
 	"github.com/alvin999/clipbin/internal/config"
 	"github.com/alvin999/clipbin/internal/shortcut"
+	"github.com/alvin999/clipbin/internal/snippets"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	"github.com/charmbracelet/bubbles/textarea"
@@ -26,6 +27,7 @@ type viewMode int
 const (
 	modeTransform viewMode = iota
 	modeHistory
+	modeSnippets
 )
 
 type historyFilter int
@@ -104,6 +106,8 @@ type Options struct {
 	ImageCacheDir      string
 	Config             config.Config
 	ConfigPath         string
+	Snippets           *snippets.Store
+	SnippetsPath       string
 }
 
 // Model represents the main interactive Bubble Tea state for clipbin.
@@ -148,6 +152,31 @@ type Model struct {
 	settingsInput   textinput.Model
 	settingsDraft   config.Config
 	settingsErr     error
+
+	snippets           snippets.Store
+	snippetsPath       string
+	snippetGroupIdx    int
+	snippetCursor      int
+	showSnippetModal   bool
+	snipModalEdit      bool
+	snipSrcGroupIdx    int
+	snipSrcItemIdx     int
+	snipTargetGroupIdx int
+	snipModalField     int
+	snipTitleInput     textinput.Model
+	snipShortcutInput  textinput.Model
+	snipTagsInput      textinput.Model
+	snipContentArea    textarea.Model
+	snipModalErr       error
+
+	showGroupModal   bool
+	groupModalCursor int
+	groupModalMode   int
+	groupNameInput   textinput.Model
+	groupModalErr    error
+
+	quickSnipActive bool
+	quickSnipInput  textinput.Model
 
 	cursor        int
 	historyCursor int
@@ -219,8 +248,24 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 	}
 
 	initialMode := modeTransform
-	if store != nil && strings.ToLower(strings.TrimSpace(opts.DefaultMode)) != "transform" {
-		initialMode = modeHistory
+	switch strings.ToLower(strings.TrimSpace(opts.DefaultMode)) {
+	case "snippets":
+		initialMode = modeSnippets
+	case "transform":
+		initialMode = modeTransform
+	default:
+		if store != nil {
+			initialMode = modeHistory
+		}
+	}
+
+	snipStore := snippets.Default()
+	if opts.Snippets != nil {
+		snipStore = *opts.Snippets
+	}
+	snipGroupIdx := -1
+	if len(snipStore.Groups) > 0 {
+		snipGroupIdx = 0
 	}
 
 	cfg := opts.Config
@@ -253,6 +298,15 @@ func NewModelWithOptions(ctx context.Context, provider clipboard.Provider, regis
 		savePathInput:   sp,
 		shortcutInput:   newShortcutInput(),
 		settingsInput:   newSettingsInput(),
+		snippets:        snipStore,
+		snippetsPath:    opts.SnippetsPath,
+		snippetGroupIdx: snipGroupIdx,
+		snipTitleInput:    newSnippetTitleInput(),
+		snipShortcutInput: newSnippetShortcutInput(),
+		snipTagsInput:     newSnippetTagsInput(),
+		snipContentArea:   newSnippetContentArea(),
+		groupNameInput:    newGroupNameInput(),
+		quickSnipInput:    newQuickSnipInput(),
 		width:               100,
 		height:              28,
 		imageProtocol:       detectImageProtocol(),
@@ -585,8 +639,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.showSnippetModal {
+			return m.handleSnippetModalKey(msg)
+		}
+		if m.showGroupModal {
+			return m.handleGroupModalKey(msg)
+		}
 		if m.showSettings {
 			return m.handleSettingsKey(msg)
+		}
+		if m.quickSnipActive {
+			return m.handleQuickSnipKey(msg)
 		}
 		if m.showShortcut {
 			return m.handleShortcutKey(msg)
@@ -733,24 +796,39 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.syncImagePreviewCmd()
 	case "tab":
-		if m.store == nil {
-			m.statusMsg = "目前未啟用歷史儲存"
-			m.statusIsErr = false
+		m.previewZoom = false
+		m.previewScroll = 0
+		switch m.mode {
+		case modeHistory:
+			m.mode = modeSnippets
+			m.clampSnippetSelection()
+			return m, m.clearImageOverlayCmd()
+		case modeSnippets:
+			m.mode = modeTransform
+			m.recomputePreview()
+			return m, nil
+		default:
+			if m.store != nil {
+				m.mode = modeHistory
+				return m, m.loadHistoryCmd()
+			}
+			m.mode = modeSnippets
+			m.clampSnippetSelection()
 			return m, nil
 		}
-		if m.mode == modeHistory {
-			m.previewZoom = false
-			nextModel, nextCmd := m.switchHistoryToTransform(true)
-			nm := nextModel.(Model)
-			return nm, tea.Batch(nm.clearImageOverlayCmd(), nextCmd)
-		}
-		m.mode = modeHistory
-		return m, m.loadHistoryCmd()
 	case "/":
 		m.searching = true
 		m.searchInput.Focus()
 		return m, textinput.Blink
+	case ":":
+		m.quickSnipActive = true
+		m.quickSnipInput.SetValue("")
+		m.quickSnipInput.Focus()
+		return m, tea.Batch(m.clearImageOverlayCmd(), textinput.Blink)
 	case "r":
+		if m.mode == modeSnippets {
+			return m.reloadSnippets()
+		}
 		m.statusMsg = "重新讀取剪貼簿中..."
 		m.statusIsErr = false
 		return m, m.loadClipboardCmd()
@@ -760,6 +838,16 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		m.openSettingsModal()
 		return m, m.clearImageOverlayCmd()
+	case "left", "h":
+		if m.mode == modeSnippets {
+			m.switchSnippetGroup(-1)
+			return m, nil
+		}
+	case "right", "l":
+		if m.mode == modeSnippets {
+			m.switchSnippetGroup(1)
+			return m, nil
+		}
 	case "up", "k":
 		m.moveCursor(-1)
 		return m, m.syncImagePreviewCmd()
@@ -786,6 +874,9 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.mode == modeHistory {
 			return m.deleteSelectedHistory()
 		}
+		if m.mode == modeSnippets {
+			return m.deleteSelectedSnippet()
+		}
 	case "D":
 		if m.mode == modeHistory {
 			return m.clearUnpinnedHistory()
@@ -793,6 +884,41 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.mode == modeHistory {
 			return m.sendHistoryToTransform()
+		}
+		if m.mode == modeSnippets {
+			return m.sendSnippetToTransform()
+		}
+	case "S":
+		if m.mode == modeHistory {
+			if len(m.history) == 0 || m.historyCursor >= len(m.history) {
+				return m, nil
+			}
+			entry := m.history[m.historyCursor]
+			if entry.Format != clipboard.FormatText {
+				m.statusMsg = "僅文字項目可另存為常用片段"
+				m.statusIsErr = true
+				return m, nil
+			}
+			m.openNewSnippetModal(entry.Content)
+			return m, tea.Batch(m.clearImageOverlayCmd(), textinput.Blink)
+		}
+	case "a":
+		if m.mode == modeSnippets {
+			m.openNewSnippetModal("")
+			return m, textinput.Blink
+		}
+	case "M":
+		if m.mode == modeSnippets {
+			m.openGroupModal()
+			return m, nil
+		}
+	case "[":
+		if m.mode == modeSnippets {
+			return m.moveSelectedSnippetOrder(-1)
+		}
+	case "]":
+		if m.mode == modeSnippets {
+			return m.moveSelectedSnippetOrder(1)
 		}
 	case "f":
 		if m.mode == modeHistory {
@@ -872,6 +998,10 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.startEditing()
 			return m, textarea.Blink
 		}
+		if m.mode == modeSnippets {
+			m.openEditSnippetModal()
+			return m, textinput.Blink
+		}
 	case " ":
 		if m.mode == modeTransform {
 			if !m.hasText || m.previewErr != nil {
@@ -884,12 +1014,14 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		idx := int(msg.String()[0] - '1')
 		if m.mode == modeHistory {
-			idx := int(msg.String()[0] - '1')
 			if idx >= 0 && idx < len(m.history) {
 				m.historyCursor = idx
 				return m.applySelected(m.quitOnEnter)
 			}
+		} else if m.mode == modeSnippets {
+			return m.applySnippetAt(idx, m.quitOnEnter)
 		}
 	}
 	return m, nil
@@ -942,6 +1074,14 @@ func (m *Model) moveCursor(delta int) {
 		}
 		return
 	}
+	if m.mode == modeSnippets {
+		items := m.currentSnippetItems()
+		next := m.snippetCursor + delta
+		if next >= 0 && next < len(items) {
+			m.snippetCursor = next
+		}
+		return
+	}
 	next := m.cursor + delta
 	if next >= 0 && next < len(m.transformers) {
 		m.cursor = next
@@ -952,6 +1092,10 @@ func (m *Model) moveCursor(delta int) {
 func (m *Model) setCursorStart() {
 	if m.mode == modeHistory {
 		m.historyCursor = 0
+		return
+	}
+	if m.mode == modeSnippets {
+		m.snippetCursor = 0
 		return
 	}
 	m.cursor = 0
@@ -965,6 +1109,13 @@ func (m *Model) setCursorEnd() {
 		}
 		return
 	}
+	if m.mode == modeSnippets {
+		items := m.currentSnippetItems()
+		if len(items) > 0 {
+			m.snippetCursor = len(items) - 1
+		}
+		return
+	}
 	if len(m.transformers) > 0 {
 		m.cursor = len(m.transformers) - 1
 		m.recomputePreview()
@@ -972,6 +1123,9 @@ func (m *Model) setCursorEnd() {
 }
 
 func (m Model) applySelected(quitOnWrite bool) (tea.Model, tea.Cmd) {
+	if m.mode == modeSnippets {
+		return m.applySnippetAt(m.snippetCursor, quitOnWrite)
+	}
 	if m.mode == modeHistory {
 		if len(m.history) == 0 || m.historyCursor >= len(m.history) {
 			m.statusMsg = "沒有可選取的歷史項目"
@@ -1082,6 +1236,10 @@ func (m *Model) applyFilter() tea.Cmd {
 	if m.mode == modeHistory {
 		return m.loadHistoryCmd()
 	}
+	if m.mode == modeSnippets {
+		m.clampSnippetSelection()
+		return nil
+	}
 	m.transformers = m.registry.Filter(m.searchInput.Value())
 	if m.cursor >= len(m.transformers) {
 		m.cursor = max(0, len(m.transformers)-1)
@@ -1174,6 +1332,9 @@ func (m Model) shouldShowNativeOverlay() bool {
 		!m.showHelp &&
 		!m.showShortcut &&
 		!m.showSettings &&
+		!m.showSnippetModal &&
+		!m.showGroupModal &&
+		!m.quickSnipActive &&
 		!m.savingImage &&
 		!m.editing
 }
@@ -1334,6 +1495,10 @@ func (m Model) View() string {
 		body = m.renderShortcutPanel(m.width-2, bodyHeight)
 	} else if m.showSettings {
 		body = m.renderSettingsPanel(m.width-2, bodyHeight)
+	} else if m.showSnippetModal {
+		body = m.renderSnippetModalPanel(m.width-2, bodyHeight)
+	} else if m.showGroupModal {
+		body = m.renderGroupModalPanel(m.width-2, bodyHeight)
 	} else if m.previewZoom && m.mode == modeHistory {
 		body = m.renderRightPanel(m.width-2, bodyHeight)
 	} else if m.width >= 84 {
@@ -1360,18 +1525,30 @@ func (m Model) renderHeader() string {
 	}
 	title := headerStyle.Render("clipbin（可立秉）TUI")
 
-	historyLabel := fmt.Sprintf("1. 剪貼簿 (%d)", len(m.history))
-	transformLabel := "2. 編輯/轉換"
-	var historyTab, transformTab string
-	if m.mode == modeHistory {
+	historyLabel := fmt.Sprintf("1.剪貼簿(%d)", len(m.history))
+	snippetsLabel := "2.常用片段"
+	transformLabel := "3.編輯/轉換"
+	var historyTab, snippetsTab, transformTab string
+	switch m.mode {
+	case modeHistory:
 		historyTab = activeTabStyle.Render(historyLabel)
+		snippetsTab = inactiveTabStyle.Render(snippetsLabel + " (Tab)")
+		transformTab = inactiveTabStyle.Render(transformLabel)
+	case modeSnippets:
+		if m.store != nil {
+			historyTab = inactiveTabStyle.Render(historyLabel)
+		} else {
+			historyTab = inactiveTabStyle.Render("剪貼簿 (未啟用)")
+		}
+		snippetsTab = activeTabStyle.Render(snippetsLabel)
 		transformTab = inactiveTabStyle.Render(transformLabel + " (Tab)")
-	} else {
+	default:
 		if m.store != nil {
 			historyTab = inactiveTabStyle.Render(historyLabel + " (Tab)")
 		} else {
 			historyTab = inactiveTabStyle.Render("剪貼簿 (未啟用)")
 		}
+		snippetsTab = inactiveTabStyle.Render(snippetsLabel)
 		transformTab = activeTabStyle.Render(transformLabel)
 	}
 	backendBadge := badgeStyle.Render("後端: " + backend)
@@ -1385,12 +1562,15 @@ func (m Model) renderHeader() string {
 		}
 	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", historyTab, " ", transformTab, " ", backendBadge, status)
+	return lipgloss.JoinHorizontal(lipgloss.Center, title, " ", historyTab, " ", snippetsTab, " ", transformTab, " ", backendBadge, status)
 }
 
 func (m Model) renderLeftPanel(width, height int) string {
 	if m.mode == modeHistory {
 		return m.renderHistoryList(width, height)
+	}
+	if m.mode == modeSnippets {
+		return m.renderSnippetList(width, height)
 	}
 	return m.renderTransformerList(width, height)
 }
@@ -1398,6 +1578,9 @@ func (m Model) renderLeftPanel(width, height int) string {
 func (m Model) renderRightPanel(width, height int) string {
 	if m.mode == modeHistory {
 		return m.renderHistoryPreview(width, height)
+	}
+	if m.mode == modeSnippets {
+		return m.renderSnippetPreview(width, height)
 	}
 	return m.renderPreviewPanel(width, height)
 }
@@ -1635,14 +1818,16 @@ func (m Model) renderHistoryPreview(width, height int) string {
 
 func helpItems() []string {
 	return []string{
-		"  Tab         在「剪貼簿」與「編輯／轉換」間切換（帶入選中文字）",
+		"  Tab         循環切換「剪貼簿 → 常用片段 → 編輯／轉換」",
 		"  ↑ / k       向上移動",
 		"  ↓ / j       向下移動",
-		"  /           搜尋剪貼簿或轉換器 (Enter 確認, Esc 清除)",
+		"  ← / →       (常用片段) 切換上／下一個群組",
+		"  /           搜尋剪貼簿、常用片段或轉換器 (Enter 確認, Esc 清除)",
+		"  :           任意分頁快速輸入片段短碼並複製 (Enter 確認, Esc 取消)",
 		"  Enter       套用／複製選中項目",
 		"  y           套用／複製選中項目並保留畫面",
 		"  Q           套用／複製選中項目並退出",
-		"  1..9        (剪貼簿) 快速複製對應編號項目",
+		"  1..9        (剪貼簿 / 常用片段) 快速複製對應編號項目",
 		"  f           (剪貼簿) 循環切換篩選 (全部/釘選/文字/圖片)",
 		"  w           (剪貼簿) 將選中圖片另存為檔案 (.png/.jpg)",
 		"  v           (剪貼簿) 切換圖片視覺預覽 / 純資訊檢視",
@@ -1650,7 +1835,11 @@ func helpItems() []string {
 		"  z           (剪貼簿) 切換全螢幕放大預覽",
 		"  o           (剪貼簿) 以系統預設圖片檢視器開啟原圖",
 		"  PgUp/PgDn   捲動右側預覽內容",
-		"  t           (剪貼簿) 僅文字項目載入編輯／轉換",
+		"  S           (剪貼簿) 將選中文字另存為常用片段",
+		"  a / e / d   (常用片段) 新增 / 編輯 / 刪除片段",
+		"  [ / ]       (常用片段) 上下調整 1–9 排序順位",
+		"  M           (常用片段) 管理群組（新增/改名/刪除）",
+		"  t           (剪貼簿 / 常用片段) 載入編輯／轉換器",
 		"  p           (剪貼簿) 釘選 / 取消釘選",
 		"  d / D       (剪貼簿) 刪除單筆 / 清空未釘選",
 		"  e           (編輯/轉換) 進入自由文字編輯模式 (Ctrl+S 儲存)",
@@ -1712,6 +1901,15 @@ func (m Model) renderFooter() string {
 	if m.showHelp {
 		return mutedStyle.Render("說明頁: ↑/↓ 或 j/k 上下移動 • PgUp/PgDn 翻頁 • Home/End 頂/底 • Esc/? 關閉 • q 退出")
 	}
+	if m.showSnippetModal {
+		return mutedStyle.Render("片段表單: Tab 切換欄位 • Ctrl+S 儲存 • Esc 取消")
+	}
+	if m.showGroupModal {
+		return mutedStyle.Render("群組管理: Enter 切換群組 • a 新增 • e 改名 • d 刪除 • Esc 關閉")
+	}
+	if m.quickSnipActive {
+		return sectionTitleStyle.Render("快速短碼 :") + " " + m.quickSnipInput.View() + "  " + mutedStyle.Render("(Enter 複製 • Esc 取消)")
+	}
 	if m.showSettings {
 		return mutedStyle.Render("偏好設定: ↑/↓ 選擇 • ←/→ 或 Enter 修改 • Ctrl+S 儲存 • Esc 關閉")
 	}
@@ -1728,7 +1926,10 @@ func (m Model) renderFooter() string {
 		return mutedStyle.Render("自由編輯: Ctrl+S 儲存並複製 • Esc 取消")
 	}
 	if m.mode == modeHistory {
-		return mutedStyle.Render("Tab 帶入編輯 • 1-9 快選 • f 篩選 • w 存圖 • Enter 複製 • p 釘選 • d 刪除 • ? 說明 • q 退出")
+		return mutedStyle.Render("Tab 常用片段 • 1-9 快選 • S 存為片段 • f 篩選 • p 釘選 • d 刪除 • ? 說明 • q 退出")
+	}
+	if m.mode == modeSnippets {
+		return mutedStyle.Render("Tab 編輯轉換 • ←/→ 切換群組 • 1-9 秒複製 • a 新增 • e 編輯 • [/] 調序 • M 群組 • ? 說明 • q 退出")
 	}
 	return mutedStyle.Render("Tab 回剪貼簿 • e 自由編輯 • Space 串接結果 • Enter 套用 • / 搜尋 • r 重讀 • ? 說明 • q 退出")
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/alvin999/clipbin/internal/clipboard"
 	"github.com/alvin999/clipbin/internal/config"
+	"github.com/alvin999/clipbin/internal/snippets"
 	"github.com/alvin999/clipbin/internal/storage"
 	"github.com/alvin999/clipbin/internal/transform"
 	tea "github.com/charmbracelet/bubbletea"
@@ -136,24 +137,36 @@ func TestModelHistoryModePinAndSendToTransform(t *testing.T) {
 		t.Fatal("expected first history item to be pinned")
 	}
 
-	// Switch to transformer mode via Tab and verify selected item is loaded.
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Press 't' to send selected history item directly to transformer mode.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
 	model = updated.(Model)
 	if model.mode != modeTransform {
-		t.Fatal("expected modeTransform after Tab from history")
+		t.Fatal("expected modeTransform after 't' from history")
 	}
 	if model.previewText != "222" && model.previewText != "111" {
-		t.Fatalf("unexpected previewText after Tab from history: %q", model.previewText)
+		t.Fatalf("unexpected previewText after 't' from history: %q", model.previewText)
 	}
 
-	// Switch back to history mode via Tab.
+	// Switch back to history mode via Tab (transform -> history).
 	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyTab})
 	model = updated.(Model)
 	if model.mode != modeHistory {
-		t.Fatal("expected modeHistory after second Tab")
+		t.Fatal("expected modeHistory after Tab from transform")
 	}
 	if cmd == nil {
 		t.Fatal("expected loadHistoryCmd on Tab back to history")
+	}
+
+	// Tab from history goes to snippets, then Tab goes to transform.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model = updated.(Model)
+	if model.mode != modeSnippets {
+		t.Fatal("expected modeSnippets after Tab from history")
+	}
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model = updated.(Model)
+	if model.mode != modeTransform {
+		t.Fatal("expected modeTransform after Tab from snippets")
 	}
 }
 
@@ -542,7 +555,7 @@ func TestHelpModalScrollAndClose(t *testing.T) {
 	if lines := strings.Split(viewTop, "\n"); len(lines) > 16 {
 		t.Fatalf("help View() produced %d lines, exceeding terminal height 16", len(lines))
 	}
-	if !strings.Contains(viewTop, "在「剪貼簿」與「編輯／轉換」間切換") {
+	if !strings.Contains(viewTop, "循環切換「剪貼簿 → 常用片段 → 編輯／轉換」") {
 		t.Fatalf("expected first help item visible at top, got:\n%s", viewTop)
 	}
 	if strings.Contains(viewTop, "q / Esc     退出") {
@@ -602,5 +615,128 @@ func TestHelpModalScrollAndClose(t *testing.T) {
 	model = updated.(Model)
 	if model.showHelp {
 		t.Fatal("expected showHelp=false after KeyEsc")
+	}
+}
+
+func TestSnippetsModeQuickCopyGroupSwitchAndModal(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	snipPath := filepath.Join(t.TempDir(), "snippets.toml")
+	st := snippets.Default()
+
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), nil, Options{
+		DefaultMode:  "snippets",
+		Snippets:     &st,
+		SnippetsPath: snipPath,
+	})
+	if m.mode != modeSnippets {
+		t.Fatalf("expected modeSnippets, got %v", m.mode)
+	}
+
+	// Switch to next group ("公司資訊") and quick copy slot 1 ("公司統編" = 12345678).
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	model := updated.(Model)
+	if model.snippetGroupIdx != 1 {
+		t.Fatalf("expected snippetGroupIdx=1, got %d", model.snippetGroupIdx)
+	}
+
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected writeClipboardCmd when pressing '1' in snippets mode")
+	}
+	msg := cmd()
+	updated, _ = model.Update(msg)
+	model = updated.(Model)
+
+	got, err := p.ReadText(ctx)
+	if err != nil || got != "12345678" {
+		t.Fatalf("expected clipboard text '12345678', got %q (err=%v)", got, err)
+	}
+
+	// Swap slot 2 ("公司地址") up to slot 1 with '[' and verify persistence.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	model = updated.(Model)
+	if model.snippetCursor != 0 {
+		t.Fatalf("expected snippetCursor=0 after '[', got %d", model.snippetCursor)
+	}
+
+	reloaded, err := snippets.Load(snipPath)
+	if err != nil {
+		t.Fatalf("snippets.Load failed: %v", err)
+	}
+	if reloaded.Groups[1].Items[0].Shortcut != "addr" {
+		t.Fatalf("expected 'addr' moved to slot 0, got %q", reloaded.Groups[1].Items[0].Shortcut)
+	}
+
+	// Verify rendered view shows group tabs and fits terminal height cleanly.
+	model.width = 100
+	model.height = 28
+	view := model.View()
+	if !strings.Contains(view, "個人常用") || !strings.Contains(view, "公司資訊") || !strings.Contains(view, "匯款資訊") {
+		t.Fatalf("expected group tabs visible in snippets View(), got:\n%s", view)
+	}
+	if lines := strings.Split(view, "\n"); len(lines) > 28 {
+		t.Fatalf("snippets View() produced %d lines, exceeding terminal height 28", len(lines))
+	}
+}
+
+func TestQuickSnipShortcutFromAnyTabRequiresExactMatch(t *testing.T) {
+	ctx := context.Background()
+	p := clipboard.NewMemoryProvider()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	snip := snippets.Default()
+	m := NewModelWithOptions(ctx, p, transform.NewDefaultRegistry(), st, Options{
+		Snippets: &snip,
+	})
+	if m.mode != modeHistory {
+		t.Fatalf("expected modeHistory, got %v", m.mode)
+	}
+
+	// Open quick snip prompt with ':' and enter partial prefix "ub" -> must NOT match.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	model := updated.(Model)
+	if !model.quickSnipActive {
+		t.Fatal("expected quickSnipActive=true after ':'")
+	}
+	for _, r := range "ub" {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model = updated.(Model)
+	}
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if !model.statusIsErr || cmd != nil {
+		t.Fatalf("expected partial prefix 'ub' to fail without copying, statusIsErr=%v cmd=%v", model.statusIsErr, cmd)
+	}
+
+	// Open ':' and enter exact shortcut "ubn" -> copies 12345678 while staying in modeHistory.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	model = updated.(Model)
+	for _, r := range "ubn" {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model = updated.(Model)
+	}
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected writeClipboardCmd for exact shortcut 'ubn'")
+	}
+	msg := cmd()
+	updated, _ = model.Update(msg)
+	model = updated.(Model)
+
+	got, err := p.ReadText(ctx)
+	if err != nil || got != "12345678" {
+		t.Fatalf("expected clipboard '12345678', got %q (err=%v)", got, err)
+	}
+	if model.mode != modeHistory {
+		t.Fatalf("expected mode to stay modeHistory, got %v", model.mode)
 	}
 }

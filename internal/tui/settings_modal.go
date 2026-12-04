@@ -131,11 +131,16 @@ func (m *Model) cycleSettingsOption(delta int) {
 	m.settingsErr = nil
 	switch m.settingsCursor {
 	case settingsFieldDefaultMode:
-		if strings.ToLower(strings.TrimSpace(m.settingsDraft.DefaultMode)) == "transform" {
-			m.settingsDraft.DefaultMode = "history"
-		} else {
-			m.settingsDraft.DefaultMode = "transform"
+		modes := []string{"history", "transform", "snippets"}
+		cur := strings.ToLower(strings.TrimSpace(m.settingsDraft.DefaultMode))
+		idx := 0
+		for i, mode := range modes {
+			if mode == cur {
+				idx = i
+				break
+			}
 		}
+		m.settingsDraft.DefaultMode = modes[(idx+delta+len(modes))%len(modes)]
 	case settingsFieldQuitOnEnter:
 		m.settingsDraft.QuitOnEnter = !m.settingsDraft.QuitOnEnter
 	case settingsFieldDefaultTransformer:
@@ -229,8 +234,11 @@ func (m Model) renderSettingsPanel(width, height int) string {
 	}
 
 	modeLabel := "history（剪貼簿歷史）"
-	if strings.ToLower(strings.TrimSpace(m.settingsDraft.DefaultMode)) == "transform" {
+	switch strings.ToLower(strings.TrimSpace(m.settingsDraft.DefaultMode)) {
+	case "transform":
 		modeLabel = "transform（編輯／轉換器）"
+	case "snippets":
+		modeLabel = "snippets（常用片段）"
 	}
 	quitLabel := "否（複製後保留視窗）"
 	if m.settingsDraft.QuitOnEnter {
